@@ -10,7 +10,10 @@ market_bot.py — Market Bot (All-in-One Merged & Fixed Edition)
 from __future__ import annotations
 
 import asyncio
+import base64
 import csv
+import hashlib
+import hmac
 import html
 import importlib
 import importlib.util
@@ -1509,6 +1512,10 @@ TEXTS: dict[str, dict[str, str]] = {
         "btn_admin_websites": "🌐 طلبات المواقع",
         "btn_badges": "🏅 الشارات والمهام",
         "btn_seller_badges": "🏅 شارات البائع",
+        "btn_my_chats": "💬 محادثاتي المشفّرة",
+        "btn_seller_chats": "💬 رسائل الزبائن",
+        "btn_chat_seller": "🔒 محادثة البائع داخل البوت",
+        "btn_admin_chats": "💬 محادثات النزاع",
         "dup_receipt_err": "⚠️ <b>تم استخدام صورة هذا الإيصال مسبقاً!</b>\nيرجى إرسال صورة إيصال دفع جديد وصالح.",
     },
     "en": {
@@ -1886,6 +1893,10 @@ TEXTS: dict[str, dict[str, str]] = {
         "btn_admin_websites": "🌐 Website Requests",
         "btn_badges": "🏅 Badges & Missions",
         "btn_seller_badges": "🏅 Seller Badges",
+        "btn_my_chats": "💬 My Private Chats",
+        "btn_seller_chats": "💬 Buyer Messages",
+        "btn_chat_seller": "🔒 Private In-Bot Chat",
+        "btn_admin_chats": "💬 Private Chats",
         "dup_receipt_err": "⚠️ <b>This payment receipt was already submitted!</b>\nPlease send a new valid receipt screenshot.",
     },
     "fr": {
@@ -2263,6 +2274,10 @@ TEXTS: dict[str, dict[str, str]] = {
         "btn_admin_websites": "🌐 Demandes de sites web",
         "btn_badges": "🏅 Badges & Missions",
         "btn_seller_badges": "🏅 Badges Vendeur",
+        "btn_my_chats": "💬 Mes discussions privées",
+        "btn_seller_chats": "💬 Messages clients",
+        "btn_chat_seller": "🔒 Chat privé dans le bot",
+        "btn_admin_chats": "💬 Discussions privées",
         "dup_receipt_err": "⚠️ <b>Ce reçu de paiement a déjà été utilisé !</b>\nVeuillez envoyer une nouvelle capture de paiement valide.",
     },
 }
@@ -2754,6 +2769,41 @@ class UserBadge(Base):
     unlocked_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
 
 
+class StoreChat(Base):
+    __tablename__ = "store_chats"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    store_id: Mapped[int] = mapped_column(ForeignKey("stores.id", ondelete="CASCADE"), index=True)
+    buyer_tg_id: Mapped[int] = mapped_column(BigInteger, index=True)
+    seller_tg_id: Mapped[int] = mapped_column(BigInteger, index=True)
+    product_id: Mapped[Optional[int]] = mapped_column(Integer, nullable=True, index=True)
+    order_id: Mapped[Optional[int]] = mapped_column(Integer, nullable=True, index=True)
+    subject: Mapped[str] = mapped_column(String(200), default="استفسار عام")
+    status: Mapped[str] = mapped_column(String(20), default="open", index=True)  # open | closed | disputed
+    unread_buyer: Mapped[int] = mapped_column(Integer, default=0)
+    unread_seller: Mapped[int] = mapped_column(Integer, default=0)
+    last_message_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow, index=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
+
+    messages = relationship(
+        "StoreChatMessage", back_populates="chat", cascade="all, delete-orphan"
+    )
+
+
+class StoreChatMessage(Base):
+    __tablename__ = "store_chat_messages"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    chat_id: Mapped[int] = mapped_column(ForeignKey("store_chats.id", ondelete="CASCADE"), index=True)
+    sender_tg_id: Mapped[int] = mapped_column(BigInteger)
+    sender_role: Mapped[str] = mapped_column(String(15))  # buyer | seller | admin
+    body_enc: Mapped[str] = mapped_column(Text, default="")
+    photo_file_id: Mapped[Optional[str]] = mapped_column(String(200), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
+
+    chat = relationship("StoreChat", back_populates="messages")
+
+
 async def _ensure_schema_columns(conn) -> None:
     """Safely add new columns to existing tables BEFORE/AFTER create_all so upgrades never fail on new indexes."""
     migrations = [
@@ -3149,6 +3199,11 @@ class AdminWebDevFSM(StatesGroup):
     quote = State()
     deliver_url = State()
     dev_username = State()
+
+
+class StoreChatFSM(StatesGroup):
+    compose = State()
+    admin_note = State()
 
 
 async def get_lang(tg_id: int) -> str:
@@ -4261,9 +4316,10 @@ def _account_menu_kb(lang: str) -> InlineKeyboardMarkup:
          InlineKeyboardButton(text=t(lang, "btn_wallet"), callback_data="nav:wallet")],
         [InlineKeyboardButton(text=t(lang, "btn_badges"), callback_data="badges:hub:buyer:0"),
          InlineKeyboardButton(text=t(lang, "btn_my_orders"), callback_data="nav:orders")],
-        [InlineKeyboardButton(text=t(lang, "btn_favorites"), callback_data="nav:favs"),
-         InlineKeyboardButton(text=t(lang, "btn_support"), callback_data="nav:support")],
-        [InlineKeyboardButton(text=t(lang, "btn_lang"), callback_data="nav:lang")],
+        [InlineKeyboardButton(text=t(lang, "btn_my_chats"), callback_data="chat:inbox:buyer:1"),
+         InlineKeyboardButton(text=t(lang, "btn_favorites"), callback_data="nav:favs")],
+        [InlineKeyboardButton(text=t(lang, "btn_support"), callback_data="nav:support"),
+         InlineKeyboardButton(text=t(lang, "btn_lang"), callback_data="nav:lang")],
         [InlineKeyboardButton(text=t(lang, "btn_back"), callback_data="menu:home")],
     ])
 
@@ -4315,6 +4371,8 @@ async def show_public_store(target_msg: Message, store_id: int, lang: str, page:
         text = t(lang, "public_store", name=esc(store.name), badge=badge, bio=bio, rating=rating, followers=followers_count)
     items = [(_product_line(p), f"prod:{p.id}") for p in products]
     extra = []
+    if store.owner_tg_id != uid:
+        extra.append(InlineKeyboardButton(text=t(lang, "btn_chat_seller"), callback_data=f"chat:start_store:{store.id}"))
     if is_following:
         extra.append(InlineKeyboardButton(text=t(lang, "btn_unfollow"), callback_data=f"fol_rm:{store.id}"))
     else:
@@ -4347,6 +4405,14 @@ async def send_store_dashboard(msg_obj, store_id: int, lang: str):
         fcount = (await s.execute(select(func.count(StoreFollower.id)).where(StoreFollower.store_id == store.id))).scalar()
         rating = await get_store_rating(store.id, s)
         total_stores = (await s.execute(select(func.count(Store.id)).where(Store.owner_tg_id == store.owner_tg_id))).scalar()
+        unread_chats = int(
+            (
+                await s.execute(
+                    select(func.coalesce(func.sum(StoreChat.unread_seller), 0)).where(StoreChat.store_id == store.id)
+                )
+            ).scalar()
+            or 0
+        )
         credits = float(u.ad_credits or 0.0)
     tier = effective_store_tier(store)
     max_allowed = await user_max_stores(store.owner_tg_id)
@@ -4373,6 +4439,7 @@ async def send_store_dashboard(msg_obj, store_id: int, lang: str):
         if fb_obj
         else ""
     )
+    chat_badge_txt = f" ({unread_chats} 🔴)" if unread_chats > 0 else ""
     text = (
         t(lang, "store_welcome", name=esc(store.name), badge=badge, products=pcount, views=vcount, followers=fcount, rating=rating)
         + "\n━━━━━━━━━━━━━━━"
@@ -4385,19 +4452,20 @@ async def send_store_dashboard(msg_obj, store_id: int, lang: str):
         [InlineKeyboardButton(text=t(lang, "btn_add_product"), callback_data=f"st_add:{store.id}")],
         [InlineKeyboardButton(text=t(lang, "btn_my_products"), callback_data=f"st_list:{store.id}:1"),
          InlineKeyboardButton(text=t(lang, "btn_seller_orders"), callback_data=f"st_orders:{store.id}:1")],
-        [InlineKeyboardButton(text=t(lang, "btn_delivery_companies"), callback_data=f"st_deliv_co:{store.id}"),
+        [InlineKeyboardButton(text=f"{t(lang, 'btn_seller_chats')}{chat_badge_txt}", callback_data=f"chat:inbox:seller:{store.id}:1"),
          InlineKeyboardButton(text=t(lang, "btn_seller_badges"), callback_data=f"badges:hub:seller:{store.id}")],
-        [InlineKeyboardButton(text=t(lang, "btn_flash_sale"), callback_data=f"st_flash:{store.id}"),
-         InlineKeyboardButton(text=t(lang, "btn_promos"), callback_data=f"st_promos:{store.id}")],
-        [InlineKeyboardButton(text=t(lang, "btn_buy_product_ad"), callback_data=f"st_buy_ad:{store.id}"),
-         InlineKeyboardButton(text=t(lang, "btn_store_plans"), callback_data=f"st_vip:{store.id}")],
-        [InlineKeyboardButton(text=f"{t(lang, 'btn_wallet')} ({credits:g} {DEFAULT_CURRENCY})", callback_data=f"st_wallet:{store.id}"),
-         InlineKeyboardButton(text=t(lang, "btn_my_stats"), callback_data=f"st_stats:{store.id}")],
-        [InlineKeyboardButton(text=t(lang, "btn_share"), callback_data=f"st_share:{store.id}"),
-         InlineKeyboardButton(text=t(lang, "btn_seller_broadcast"), callback_data=f"st_broadcast:{store.id}")],
-        [InlineKeyboardButton(text=t(lang, "btn_settings"), callback_data=f"st_settings:{store.id}"),
-         InlineKeyboardButton(text=t(lang, "btn_request_website"), callback_data=f"st_web_hub:{store.id}")],
-        [InlineKeyboardButton(text=t(lang, "btn_seller_guide"), callback_data=f"st_guide:{store.id}")],
+        [InlineKeyboardButton(text=t(lang, "btn_delivery_companies"), callback_data=f"st_deliv_co:{store.id}"),
+         InlineKeyboardButton(text=t(lang, "btn_flash_sale"), callback_data=f"st_flash:{store.id}")],
+        [InlineKeyboardButton(text=t(lang, "btn_promos"), callback_data=f"st_promos:{store.id}"),
+         InlineKeyboardButton(text=t(lang, "btn_buy_product_ad"), callback_data=f"st_buy_ad:{store.id}")],
+        [InlineKeyboardButton(text=t(lang, "btn_store_plans"), callback_data=f"st_vip:{store.id}"),
+         InlineKeyboardButton(text=f"{t(lang, 'btn_wallet')} ({credits:g} {DEFAULT_CURRENCY})", callback_data=f"st_wallet:{store.id}")],
+        [InlineKeyboardButton(text=t(lang, "btn_my_stats"), callback_data=f"st_stats:{store.id}"),
+         InlineKeyboardButton(text=t(lang, "btn_share"), callback_data=f"st_share:{store.id}")],
+        [InlineKeyboardButton(text=t(lang, "btn_seller_broadcast"), callback_data=f"st_broadcast:{store.id}"),
+         InlineKeyboardButton(text=t(lang, "btn_settings"), callback_data=f"st_settings:{store.id}")],
+        [InlineKeyboardButton(text=t(lang, "btn_request_website"), callback_data=f"st_web_hub:{store.id}"),
+         InlineKeyboardButton(text=t(lang, "btn_seller_guide"), callback_data=f"st_guide:{store.id}")],
     ]
     if total_stores < max_allowed:
         kb.append([InlineKeyboardButton(text=t(lang, "add_new_store"), callback_data="nav:become_seller")])
@@ -4422,23 +4490,27 @@ async def _build_admin_panel_kb(lang: str) -> InlineKeyboardMarkup:
                 )
             )
         ).scalar() or 0
+        chat_disp = (
+            await s.execute(select(func.count(StoreChat.id)).where(StoreChat.status == "disputed"))
+        ).scalar() or 0
     return InlineKeyboardMarkup(inline_keyboard=[
         [InlineKeyboardButton(text=f"{t(lang, 'btn_pending')} ({c})", callback_data="admin:pending"),
          InlineKeyboardButton(text=f"{t(lang, 'btn_reports')} ({r})", callback_data="admin:reports")],
         [InlineKeyboardButton(text=f"{t(lang, 'btn_tickets')} ({tck})", callback_data="admin:tickets"),
          InlineKeyboardButton(text=f"{t(lang, 'btn_admin_websites')} ({web_cnt})", callback_data="admin:webreqs")],
-        [InlineKeyboardButton(text=t(lang, "btn_manage_stores"), callback_data="admin:stores"),
-         InlineKeyboardButton(text=t(lang, "btn_manage_cats"), callback_data="admin:cats")],
-        [InlineKeyboardButton(text=t(lang, "btn_global_stats"), callback_data="admin:gstats"),
-         InlineKeyboardButton(text=f"{t(lang, 'btn_manage_bot_ads')} ({bads})", callback_data="admin:botads")],
-        [InlineKeyboardButton(text=f"{t(lang, 'btn_manage_ad_requests')} ({adreqs})", callback_data="admin:adreqs"),
-         InlineKeyboardButton(text=t(lang, "btn_admin_paymethods"), callback_data="admin:paymethods")],
-        [InlineKeyboardButton(text=t(lang, "btn_admin_vouchers"), callback_data="admin:vouchers"),
-         InlineKeyboardButton(text=t(lang, "btn_admin_plans"), callback_data="admin:plans")],
-        [InlineKeyboardButton(text=f"{t(lang, 'btn_admin_blacklist')} ({bl_cnt})", callback_data="admin:blacklist"),
-         InlineKeyboardButton(text=t(lang, "btn_admin_channel"), callback_data="admin:channel")],
-        [InlineKeyboardButton(text=t(lang, "btn_admin_backup"), callback_data="admin:backup"),
-         InlineKeyboardButton(text=t(lang, "btn_broadcast"), callback_data="admin:broadcast")],
+        [InlineKeyboardButton(text=f"{t(lang, 'btn_admin_chats')} ({chat_disp})", callback_data="admin:chats:1"),
+         InlineKeyboardButton(text=t(lang, "btn_manage_stores"), callback_data="admin:stores")],
+        [InlineKeyboardButton(text=t(lang, "btn_manage_cats"), callback_data="admin:cats"),
+         InlineKeyboardButton(text=t(lang, "btn_global_stats"), callback_data="admin:gstats")],
+        [InlineKeyboardButton(text=f"{t(lang, 'btn_manage_bot_ads')} ({bads})", callback_data="admin:botads"),
+         InlineKeyboardButton(text=f"{t(lang, 'btn_manage_ad_requests')} ({adreqs})", callback_data="admin:adreqs")],
+        [InlineKeyboardButton(text=t(lang, "btn_admin_paymethods"), callback_data="admin:paymethods"),
+         InlineKeyboardButton(text=t(lang, "btn_admin_vouchers"), callback_data="admin:vouchers")],
+        [InlineKeyboardButton(text=t(lang, "btn_admin_plans"), callback_data="admin:plans"),
+         InlineKeyboardButton(text=f"{t(lang, 'btn_admin_blacklist')} ({bl_cnt})", callback_data="admin:blacklist")],
+        [InlineKeyboardButton(text=t(lang, "btn_admin_channel"), callback_data="admin:channel"),
+         InlineKeyboardButton(text=t(lang, "btn_admin_backup"), callback_data="admin:backup")],
+        [InlineKeyboardButton(text=t(lang, "btn_broadcast"), callback_data="admin:broadcast")],
         [InlineKeyboardButton(text=t(lang, "btn_back"), callback_data="menu:home")],
     ])
 
@@ -5958,7 +6030,11 @@ async def buyer_order_details(cb: CallbackQuery):
         status=status_map.get(o.status, o.status),
         date=date_str,
     ) + "\n" + "\n".join(extras)
-    await cb.message.answer(text, reply_markup=back_kb(lang, "nav:account"))
+    kb = InlineKeyboardMarkup(inline_keyboard=[
+        [InlineKeyboardButton(text="🔒 مراسلة البائع بخصوص الطلب", callback_data=f"chat:start_order:{oid}")],
+        [InlineKeyboardButton(text=t(lang, "btn_back"), callback_data="nav:account")],
+    ])
+    await cb.message.answer(text, reply_markup=kb)
     await cb.answer()
 
 
@@ -7084,6 +7160,8 @@ async def send_product_card(target_msg: Message, pid: int, viewer_id: int, lang:
     else:
         btns.append([InlineKeyboardButton(text=t(lang, "btn_restock"), callback_data=f"restock:{p.id}")])
     if store:
+        if store.owner_tg_id != viewer_id:
+            btns.append([InlineKeyboardButton(text=t(lang, "btn_chat_seller"), callback_data=f"chat:start_prod:{p.id}")])
         btns.append([InlineKeyboardButton(text=t(lang, "btn_contact"), callback_data=f"contact_menu:{store.id}")])
     fav_text = t(lang, "btn_remove_fav") if is_fav else t(lang, "btn_add_fav")
     fav_cb = f"fav_rm:{pid}" if is_fav else f"fav_add:{pid}"
@@ -7133,6 +7211,8 @@ async def contact_menu(cb: CallbackQuery):
     if not store:
         return await cb.answer("Error", show_alert=True)
     kb = []
+    if store.owner_tg_id != cb.from_user.id:
+        kb.append([InlineKeyboardButton(text="🔒 شات داخلي مشفّر (دون كشف رقمك)", callback_data=f"chat:start_store:{store.id}")])
     if store.contact:
         url = store.contact if store.contact.startswith("http") else f"https://t.me/{store.contact.lstrip('@')}"
         kb.append([InlineKeyboardButton(text=t(lang, "contact_telegram"), url=url)])
@@ -9475,6 +9555,7 @@ async def _render_order_view(msg_obj: Message, oid: int, lang: str, edit: bool =
     ]
     if order.deposit_proof:
         kb_rows.append([InlineKeyboardButton(text="📸 عرض وصل العربون", callback_data=f"ord_view_dep:{oid}")])
+    kb_rows.append([InlineKeyboardButton(text="🔒 مراسلة المشتري داخل البوت", callback_data=f"chat:start_order:{oid}")])
     kb_rows.append([InlineKeyboardButton(text=t(lang, "btn_report_fake_order"), callback_data=f"ord_fake_rep:{oid}")])
     kb_rows.append([InlineKeyboardButton(text=t(lang, "btn_back"), callback_data=back_cb)])
     kb = InlineKeyboardMarkup(inline_keyboard=kb_rows)
@@ -13782,6 +13863,858 @@ async def badges_leaderboard_cb(cb: CallbackQuery):
     except Exception:
         await cb.message.answer("\n".join(lines), reply_markup=kb)
     await cb.answer()
+
+
+# ════════════════════════════════════════════════════════════════════
+# 8.7 ENCRYPTED PRIVATE BUYER ↔ SELLER CHAT ENGINE (DISPUTE-SAFE)
+# ════════════════════════════════════════════════════════════════════
+
+_CHAT_ENC_PREFIX: Final[str] = "enc1:"
+_CHAT_MSGS_PER_PAGE: Final[int] = 10
+_CHAT_QUICK_TEMPLATES: Final[list[str]] = [
+    "مرحباً، هل هذا المنتج متوفر حالياً للطلب؟",
+    "ما هي المقاسات والألوان المتوفرة من هذا المنتج؟",
+    "كم تكلفة التوصيل والمدة التقريبية إلى ولايتي؟",
+    "هل يوجد تخفيض عند طلب أكثر من قطعة؟",
+]
+
+
+def _chat_derive_keys() -> tuple[bytes, bytes]:
+    seed = (BOT_TOKEN or "market_bot_chat_secret").encode("utf-8")
+    enc_key = hashlib.sha256(seed + b"|store_chat_enc_v1").digest()
+    mac_key = hashlib.sha256(seed + b"|store_chat_mac_v1").digest()
+    return enc_key, mac_key
+
+
+def _chat_keystream(enc_key: bytes, nonce: bytes, length: int) -> bytes:
+    out = bytearray()
+    counter = 0
+    while len(out) < length:
+        blk = hashlib.sha256(enc_key + nonce + counter.to_bytes(4, "big")).digest()
+        out.extend(blk)
+        counter += 1
+    return bytes(out[:length])
+
+
+def _chat_encrypt(plain: str) -> str:
+    raw = (plain or "").encode("utf-8")
+    if not raw:
+        return ""
+    enc_key, mac_key = _chat_derive_keys()
+    nonce = secrets.token_bytes(16)
+    ks = _chat_keystream(enc_key, nonce, len(raw))
+    ct = bytes(a ^ b for a, b in zip(raw, ks))
+    tag = hmac.new(mac_key, nonce + ct, hashlib.sha256).digest()
+    blob = base64.urlsafe_b64encode(nonce + tag + ct).decode("ascii")
+    return _CHAT_ENC_PREFIX + blob
+
+
+def _chat_decrypt(token: str) -> str:
+    if not token:
+        return ""
+    if not token.startswith(_CHAT_ENC_PREFIX):
+        return token
+    try:
+        blob = base64.urlsafe_b64decode(token[len(_CHAT_ENC_PREFIX) :].encode("ascii"))
+        if len(blob) < 48:
+            return "[رسالة مشفّرة]"
+        nonce, tag, ct = blob[:16], blob[16:48], blob[48:]
+        enc_key, mac_key = _chat_derive_keys()
+        expected = hmac.new(mac_key, nonce + ct, hashlib.sha256).digest()
+        if not hmac.compare_digest(tag, expected):
+            return "[تعذر التحقق من تشفير الرسالة]"
+        ks = _chat_keystream(enc_key, nonce, len(ct))
+        pt = bytes(a ^ b for a, b in zip(ct, ks))
+        return pt.decode("utf-8", errors="replace")
+    except Exception:
+        return "[رسالة مشفّرة]"
+
+
+def _chat_status_label(status: str) -> str:
+    return {
+        "open": "🟢 مفتوحة ومشفّرة",
+        "closed": "🔒 مغلقة (الأرشيف محفوظ)",
+        "disputed": "🚨 قيد مراجعة الإدارة (نزاع)",
+    }.get(status, status)
+
+
+async def _chat_buyer_alias(s, buyer_uid: int) -> str:
+    """Privacy-safe buyer alias: NEVER exposes phone number or @username."""
+    u = (await s.execute(select(User).where(User.tg_id == buyer_uid))).scalar_one_or_none()
+    first = ""
+    if u and u.saved_name:
+        first = u.saved_name.strip().split()[0][:18]
+    eq = get_badge_info(getattr(u, "equipped_badge", "") or "") if u else None
+    em = f" {eq['emoji']}" if eq else ""
+    tail = str(buyer_uid)[-4:]
+    return f"{first or 'مشتري'} #{tail}{em}"
+
+
+async def _get_or_create_store_chat(
+    s,
+    store: Store,
+    buyer_uid: int,
+    product_id: Optional[int] = None,
+    order_id: Optional[int] = None,
+    subject: str = "استفسار عام",
+) -> StoreChat:
+    conds = [
+        StoreChat.store_id == store.id,
+        StoreChat.buyer_tg_id == buyer_uid,
+    ]
+    if order_id:
+        conds.append(StoreChat.order_id == order_id)
+    elif product_id:
+        conds.append(StoreChat.product_id == product_id)
+    else:
+        conds.append(StoreChat.product_id.is_(None))
+        conds.append(StoreChat.order_id.is_(None))
+
+    existing = (
+        await s.execute(
+            select(StoreChat).where(*conds).order_by(StoreChat.last_message_at.desc()).limit(1)
+        )
+    ).scalar_one_or_none()
+    if existing:
+        if existing.status == "closed":
+            existing.status = "open"
+        return existing
+
+    ch = StoreChat(
+        store_id=store.id,
+        buyer_tg_id=buyer_uid,
+        seller_tg_id=store.owner_tg_id,
+        product_id=product_id,
+        order_id=order_id,
+        subject=(subject or "استفسار عام")[:190],
+        status="open",
+        unread_buyer=0,
+        unread_seller=0,
+        last_message_at=utcnow(),
+    )
+    s.add(ch)
+    await s.flush()
+    return ch
+
+
+async def _send_encrypted_chat_msg(
+    bot: Bot,
+    chat_id: int,
+    sender_uid: int,
+    sender_role: str,
+    text: str,
+    photo_file_id: Optional[str] = None,
+) -> bool:
+    clean_text = (text or "").strip()[:1800]
+    if not clean_text and not photo_file_id:
+        return False
+
+    async with Session() as s:
+        ch = await s.get(StoreChat, chat_id)
+        if not ch:
+            return False
+        store = await s.get(Store, ch.store_id)
+        store_name = store.name if store else f"متجر #{ch.store_id}"
+        buyer_alias = await _chat_buyer_alias(s, ch.buyer_tg_id)
+
+        if sender_role == "buyer" and ch.buyer_tg_id != sender_uid:
+            return False
+        if sender_role == "seller" and ch.seller_tg_id != sender_uid:
+            return False
+        if sender_role == "admin" and not is_admin(sender_uid):
+            return False
+
+        if ch.status == "closed" and sender_role != "admin":
+            ch.status = "open"
+
+        msg_row = StoreChatMessage(
+            chat_id=ch.id,
+            sender_tg_id=sender_uid,
+            sender_role=sender_role,
+            body_enc=_chat_encrypt(clean_text),
+            photo_file_id=photo_file_id,
+            created_at=utcnow(),
+        )
+        s.add(msg_row)
+        ch.last_message_at = utcnow()
+        if sender_role == "buyer":
+            ch.unread_seller = int(ch.unread_seller or 0) + 1
+            ch.unread_buyer = 0
+        elif sender_role == "seller":
+            ch.unread_buyer = int(ch.unread_buyer or 0) + 1
+            ch.unread_seller = 0
+        else:
+            ch.unread_buyer = int(ch.unread_buyer or 0) + 1
+            ch.unread_seller = int(ch.unread_seller or 0) + 1
+        await s.commit()
+
+        buyer_uid = ch.buyer_tg_id
+        seller_uid = ch.seller_tg_id
+        subj = ch.subject
+
+    # Deliver live notification to recipient(s)
+    targets: list[tuple[int, str, str]] = []
+    if sender_role == "buyer":
+        hdr = f"🔒💬 <b>رسالة جديدة من {esc(buyer_alias)}</b>"
+        targets.append((seller_uid, "seller", hdr))
+    elif sender_role == "seller":
+        hdr = f"🔒🏪 <b>رد جديد من متجر {esc(store_name)}</b>"
+        targets.append((buyer_uid, "buyer", hdr))
+    else:
+        hdr = "🛡️⚖️ <b>رسالة إدارية رسمية داخل المحادثة</b>"
+        targets.append((buyer_uid, "buyer", hdr))
+        targets.append((seller_uid, "seller", hdr))
+
+    for rec_uid, rec_role, hdr in targets:
+        body_preview = esc(clean_text) if clean_text else "<i>📷 صورة مرفقة</i>"
+        notif = (
+            f"{hdr}\n"
+            f"📌 <b>الموضوع:</b> {esc(subj)} (محادثة #{chat_id})\n"
+            f"━━━━━━━━━━━━━━━\n"
+            f"💬 {body_preview}\n"
+            f"━━━━━━━━━━━━━━━\n"
+            f"🔐 <i>محادثة مشفّرة ومحفوظة لحماية الطرفين — رقمك مخفي تماماً.</i>"
+        )
+        kb = InlineKeyboardMarkup(inline_keyboard=[
+            [
+                InlineKeyboardButton(text="↩️ الرد الآن", callback_data=f"chat:write:{chat_id}:{rec_role}"),
+                InlineKeyboardButton(text="📂 فتح المحادثة", callback_data=f"chat:view:{chat_id}:{rec_role}:1"),
+            ]
+        ])
+        with suppress(Exception):
+            if photo_file_id:
+                await bot.send_photo(rec_uid, photo=photo_file_id, caption=notif[:1024], reply_markup=kb)
+            else:
+                await bot.send_message(rec_uid, notif[:4000], reply_markup=kb)
+    return True
+
+
+async def _render_chat_view(
+    msg_obj: Message,
+    uid: int,
+    chat_id: int,
+    viewer_role: str,
+    page: int = 1,
+    edit: bool = True,
+):
+    async with Session() as s:
+        ch = await s.get(StoreChat, chat_id)
+        if not ch:
+            return await msg_obj.answer("❌ المحادثة غير موجودة.")
+        if viewer_role == "buyer" and ch.buyer_tg_id != uid:
+            return await msg_obj.answer("⛔ غير مصرح لك بعرض هذه المحادثة.")
+        if viewer_role == "seller" and ch.seller_tg_id != uid:
+            return await msg_obj.answer("⛔ غير مصرح لك بعرض هذه المحادثة.")
+        if viewer_role == "admin" and not is_admin(uid):
+            return await msg_obj.answer("⛔ صلاحية الإدارة مطلوبة.")
+
+        if viewer_role == "buyer" and ch.unread_buyer:
+            ch.unread_buyer = 0
+            await s.commit()
+        elif viewer_role == "seller" and ch.unread_seller:
+            ch.unread_seller = 0
+            await s.commit()
+
+        store = await s.get(Store, ch.store_id)
+        store_name = store.name if store else f"متجر #{ch.store_id}"
+        buyer_alias = await _chat_buyer_alias(s, ch.buyer_tg_id)
+
+        all_msgs = (
+            await s.execute(
+                select(StoreChatMessage)
+                .where(StoreChatMessage.chat_id == chat_id)
+                .order_by(StoreChatMessage.created_at.asc(), StoreChatMessage.id.asc())
+            )
+        ).scalars().all()
+
+    total_msgs = len(all_msgs)
+    photo_cnt = sum(1 for m in all_msgs if m.photo_file_id)
+    total_pages = max(1, (total_msgs + _CHAT_MSGS_PER_PAGE - 1) // _CHAT_MSGS_PER_PAGE)
+    # Page 1 shows the MOST RECENT messages; Page 2 shows older messages, etc.
+    page = max(1, min(page, total_pages))
+    end_idx = total_msgs - (page - 1) * _CHAT_MSGS_PER_PAGE
+    start_idx = max(0, end_idx - _CHAT_MSGS_PER_PAGE)
+    slice_msgs = all_msgs[start_idx:end_idx]
+
+    ctx_parts = [f"📌 <b>الموضوع:</b> {esc(ch.subject)}"]
+    if ch.order_id:
+        ctx_parts.append(f"📦 <b>مرتبطة بالطلب:</b> <code>#{ch.order_id}</code>")
+    elif ch.product_id:
+        ctx_parts.append(f"🏷️ <b>مرتبطة بالمنتج:</b> <code>#{ch.product_id}</code>")
+
+    header = (
+        f"🔒💬 <b>محادثة مشفّرة #{ch.id}</b> (صفحة {page}/{total_pages})\n"
+        f"━━━━━━━━━━━━━━━\n"
+        f"🏪 <b>المتجر:</b> {esc(store_name)}\n"
+        f"🛍️ <b>المشتري:</b> {esc(buyer_alias)} <i>(الهوية والهاتف محميان)</i>\n"
+        + "\n".join(ctx_parts)
+        + f"\n📊 <b>الحالة:</b> {_chat_status_label(ch.status)}\n"
+        f"━━━━━━━━━━━━━━━\n"
+    )
+
+    if not slice_msgs:
+        body = (
+            "📭 <i>لا توجد رسائل بعد.</i>\n"
+            "✨ ابدأ المحادثة بكتابة سؤالك أو اختر أحد الأسئلة السريعة أدناه!"
+        )
+    else:
+        lines = []
+        for m in slice_msgs:
+            ts = m.created_at.strftime("%m-%d %H:%M")
+            if m.sender_role == "buyer":
+                who = "🛍️ أنت" if viewer_role == "buyer" else f"🛍️ {esc(buyer_alias)}"
+            elif m.sender_role == "seller":
+                who = "🏪 متجرك" if viewer_role == "seller" else f"🏪 {esc(store_name)}"
+            else:
+                who = "🛡️ الإدارة"
+            dec = _chat_decrypt(m.body_enc)
+            ph_tag = " 📷" if m.photo_file_id else ""
+            msg_txt = esc(dec) if dec else "<i>صورة مرفقة</i>"
+            lines.append(f"<b>{who}</b>{ph_tag} <i>({ts})</i>\n└ {msg_txt}")
+        body = "\n\n".join(lines)
+
+    full_text = header + body
+    if len(full_text) > 3950:
+        full_text = full_text[:3940] + "\n…"
+
+    rows: list[list[InlineKeyboardButton]] = []
+    if viewer_role == "buyer" and total_msgs == 0 and ch.status == "open":
+        rows.append([InlineKeyboardButton(text="❓ هل هذا المنتج متوفر؟", callback_data=f"chat:quick:{ch.id}:0")])
+        rows.append([InlineKeyboardButton(text="📏 المقاسات والألوان المتوفرة؟", callback_data=f"chat:quick:{ch.id}:1")])
+        rows.append([InlineKeyboardButton(text="🚚 سعر ومدة التوصيل لولايتي؟", callback_data=f"chat:quick:{ch.id}:2")])
+
+    if viewer_role in ("buyer", "seller"):
+        if ch.status != "closed":
+            rows.append([InlineKeyboardButton(text="✍️ إرسال رسالة / صورة", callback_data=f"chat:write:{ch.id}:{viewer_role}")])
+        else:
+            rows.append([InlineKeyboardButton(text="🔓 إعادة فتح المحادثة للرد", callback_data=f"chat:toggle:{ch.id}:{viewer_role}")])
+    elif viewer_role == "admin":
+        rows.append([InlineKeyboardButton(text="🛡️ إرسال رسالة إدارية للطرفين", callback_data=f"admin:chat_msg:{ch.id}")])
+        if ch.status == "disputed":
+            rows.append([InlineKeyboardButton(text="✅ إنهاء النزاع وإعادة الفتح", callback_data=f"admin:chat_resolve:{ch.id}")])
+
+    nav_row = []
+    if page < total_pages:
+        cb_older = f"admin:chat_view:{ch.id}:{page + 1}" if viewer_role == "admin" else f"chat:view:{ch.id}:{viewer_role}:{page + 1}"
+        nav_row.append(InlineKeyboardButton(text="⬆️ رسائل أقدم", callback_data=cb_older))
+    if page > 1:
+        cb_newer = f"admin:chat_view:{ch.id}:{page - 1}" if viewer_role == "admin" else f"chat:view:{ch.id}:{viewer_role}:{page - 1}"
+        nav_row.append(InlineKeyboardButton(text="رسائل أحدث ⬇️", callback_data=cb_newer))
+    if nav_row:
+        rows.append(nav_row)
+
+    action_row = []
+    cb_ref = f"admin:chat_view:{ch.id}:{page}" if viewer_role == "admin" else f"chat:view:{ch.id}:{viewer_role}:{page}"
+    action_row.append(InlineKeyboardButton(text="🔄 تحديث", callback_data=cb_ref))
+    if photo_cnt > 0:
+        action_row.append(InlineKeyboardButton(text=f"🖼️ الصور ({photo_cnt})", callback_data=f"chat:photos:{ch.id}:{viewer_role}"))
+    rows.append(action_row)
+
+    if viewer_role in ("buyer", "seller"):
+        ctrl_row = [
+            InlineKeyboardButton(
+                text="🔒 إغلاق" if ch.status != "closed" else "🔓 إعادة فتح",
+                callback_data=f"chat:toggle:{ch.id}:{viewer_role}",
+            )
+        ]
+        if ch.status != "disputed":
+            ctrl_row.append(InlineKeyboardButton(text="🚨 إبلاغ عن نزاع", callback_data=f"chat:dispute:{ch.id}:{viewer_role}"))
+        rows.append(ctrl_row)
+
+    if viewer_role == "buyer":
+        back_cb = "chat:inbox:buyer:1"
+    elif viewer_role == "seller":
+        back_cb = f"chat:inbox:seller:{ch.store_id}:1"
+    else:
+        back_cb = "admin:chats:1"
+    rows.append([InlineKeyboardButton(text="↩️ رجوع لصندوق المحادثات", callback_data=back_cb)])
+
+    kb = InlineKeyboardMarkup(inline_keyboard=rows)
+    if edit:
+        try:
+            await msg_obj.edit_text(full_text, reply_markup=kb)
+            return
+        except Exception:
+            pass
+    await msg_obj.answer(full_text, reply_markup=kb)
+
+
+async def _render_chat_inbox(
+    msg_obj: Message,
+    uid: int,
+    role: str,
+    sid: int = 0,
+    page: int = 1,
+    edit: bool = True,
+):
+    per_page = 8
+    async with Session() as s:
+        if role == "seller":
+            st = await s.get(Store, sid)
+            if not st or st.owner_tg_id != uid:
+                return await msg_obj.answer("⛔ غير مصرح.")
+            stmt_base = select(StoreChat).where(StoreChat.store_id == sid)
+            title = f"🏪💬 <b>رسائل الزبائن المشفّرة — {esc(st.name)}</b>"
+            back_cb = f"mngstore:{sid}"
+        else:
+            stmt_base = select(StoreChat).where(StoreChat.buyer_tg_id == uid)
+            title = "🔒💬 <b>محادثاتي المشفّرة مع المتاجر</b>"
+            back_cb = "nav:account"
+
+        all_chats = (
+            await s.execute(stmt_base.order_by(StoreChat.last_message_at.desc()))
+        ).scalars().all()
+
+        total = len(all_chats)
+        total_pages = max(1, (total + per_page - 1) // per_page)
+        page = max(1, min(page, total_pages))
+        page_chats = all_chats[(page - 1) * per_page : page * per_page]
+
+        st_ids = list({c.store_id for c in page_chats})
+        stores_map: dict[int, str] = {}
+        if st_ids:
+            st_objs = (await s.execute(select(Store).where(Store.id.in_(st_ids)))).scalars().all()
+            stores_map = {x.id: x.name for x in st_objs}
+
+        rows: list[list[InlineKeyboardButton]] = []
+        for ch in page_chats:
+            unread = int(ch.unread_seller if role == "seller" else ch.unread_buyer) or 0
+            u_dot = f"🔴({unread}) " if unread > 0 else ""
+            st_em = "🚨" if ch.status == "disputed" else ("🔒" if ch.status == "closed" else "💬")
+            if role == "seller":
+                other = await _chat_buyer_alias(s, ch.buyer_tg_id)
+            else:
+                other = stores_map.get(ch.store_id, f"متجر #{ch.store_id}")
+            lbl = f"{u_dot}{st_em} {other[:20]} — {ch.subject[:22]}"
+            rows.append([InlineKeyboardButton(text=lbl[:60], callback_data=f"chat:view:{ch.id}:{role}:1")])
+
+    if total == 0:
+        body = (
+            "📭 <i>لا توجد محادثات بعد.</i>\n\n"
+            "💡 يمكنك بدء محادثة مشفّرة من داخل أي منتج أو متجر أو طلب، دون كشف رقم هاتفك!"
+        )
+    else:
+        body = (
+            f"🔐 <b>إجمالي المحادثات:</b> {total} (صفحة {page}/{total_pages})\n"
+            f"<i>جميع الرسائل مشفّرة ومحفوظة لحماية المشتري والبائع عند أي نزاع.</i>"
+        )
+
+    nav_row = []
+    if page > 1:
+        cb_p = f"chat:inbox:seller:{sid}:{page - 1}" if role == "seller" else f"chat:inbox:buyer:{page - 1}"
+        nav_row.append(InlineKeyboardButton(text="◀️ السابق", callback_data=cb_p))
+    if page < total_pages:
+        cb_n = f"chat:inbox:seller:{sid}:{page + 1}" if role == "seller" else f"chat:inbox:buyer:{page + 1}"
+        nav_row.append(InlineKeyboardButton(text="التالي ▶️", callback_data=cb_n))
+    if nav_row:
+        rows.append(nav_row)
+
+    rows.append([InlineKeyboardButton(text="↩️ رجوع", callback_data=back_cb)])
+    text = f"{title}\n━━━━━━━━━━━━━━━\n{body}"
+    kb = InlineKeyboardMarkup(inline_keyboard=rows)
+    if edit:
+        try:
+            await msg_obj.edit_text(text, reply_markup=kb)
+            return
+        except Exception:
+            pass
+    await msg_obj.answer(text, reply_markup=kb)
+
+
+@buyer_router.callback_query(F.data.startswith("chat:start_prod:"))
+async def chat_start_prod_cb(cb: CallbackQuery):
+    pid = int(cb.data.split(":")[2])
+    uid = cb.from_user.id
+    async with Session() as s:
+        p = await s.get(Product, pid)
+        if not p or p.is_deleted:
+            return await cb.answer("❌ المنتج غير متوفر.", show_alert=True)
+        st = await s.get(Store, p.store_id)
+        if not st:
+            return await cb.answer("❌ المتجر غير موجود.", show_alert=True)
+        if st.owner_tg_id == uid:
+            return await cb.answer("ℹ️ لا يمكنك مراسلة متجرك الخاص!", show_alert=True)
+        ch = await _get_or_create_store_chat(s, st, uid, product_id=p.id, subject=f"منتج: {p.title}")
+        await s.commit()
+        chat_id = ch.id
+    await _render_chat_view(cb.message, uid, chat_id, viewer_role="buyer", page=1, edit=False)
+    await cb.answer()
+
+
+@buyer_router.callback_query(F.data.startswith("chat:start_store:"))
+async def chat_start_store_cb(cb: CallbackQuery):
+    sid = int(cb.data.split(":")[2])
+    uid = cb.from_user.id
+    async with Session() as s:
+        st = await s.get(Store, sid)
+        if not st:
+            return await cb.answer("❌ المتجر غير موجود.", show_alert=True)
+        if st.owner_tg_id == uid:
+            return await cb.answer("ℹ️ لا يمكنك مراسلة متجرك الخاص!", show_alert=True)
+        ch = await _get_or_create_store_chat(s, st, uid, subject=f"استفسار عام — {st.name}")
+        await s.commit()
+        chat_id = ch.id
+    await _render_chat_view(cb.message, uid, chat_id, viewer_role="buyer", page=1, edit=False)
+    await cb.answer()
+
+
+@buyer_router.callback_query(F.data.startswith("chat:start_order:"))
+async def chat_start_order_cb(cb: CallbackQuery):
+    oid = int(cb.data.split(":")[2])
+    uid = cb.from_user.id
+    async with Session() as s:
+        o = await s.get(Order, oid)
+        if not o:
+            return await cb.answer("❌ الطلب غير موجود.", show_alert=True)
+        st = await s.get(Store, o.store_id) if o.store_id else None
+        if not st:
+            return await cb.answer("❌ المتجر المرتبط بالطلب غير موجود.", show_alert=True)
+        if uid == o.buyer_tg_id:
+            role = "buyer"
+        elif uid == st.owner_tg_id or uid == o.seller_tg_id:
+            role = "seller"
+        else:
+            return await cb.answer("⛔ غير مصرح.", show_alert=True)
+        subj = f"طلب #{o.id} — {o.product_title or 'منتج'}"
+        ch = await _get_or_create_store_chat(s, st, o.buyer_tg_id, order_id=o.id, subject=subj)
+        await s.commit()
+        chat_id = ch.id
+    await _render_chat_view(cb.message, uid, chat_id, viewer_role=role, page=1, edit=False)
+    await cb.answer()
+
+
+@buyer_router.callback_query(F.data.startswith("chat:inbox:"))
+async def chat_inbox_cb(cb: CallbackQuery, state: FSMContext):
+    await state.clear()
+    parts = cb.data.split(":")
+    role = parts[2]
+    if role == "seller":
+        sid = int(parts[3]) if len(parts) > 3 and parts[3].isdigit() else 0
+        page = int(parts[4]) if len(parts) > 4 and parts[4].isdigit() else 1
+        await _render_chat_inbox(cb.message, cb.from_user.id, role="seller", sid=sid, page=page, edit=True)
+    else:
+        page = int(parts[3]) if len(parts) > 3 and parts[3].isdigit() else 1
+        await _render_chat_inbox(cb.message, cb.from_user.id, role="buyer", sid=0, page=page, edit=True)
+    await cb.answer()
+
+
+@buyer_router.callback_query(F.data.startswith("chat:view:"))
+async def chat_view_cb(cb: CallbackQuery, state: FSMContext):
+    await state.clear()
+    parts = cb.data.split(":")
+    chat_id = int(parts[2])
+    role = parts[3]
+    page = int(parts[4]) if len(parts) > 4 and parts[4].isdigit() else 1
+    await _render_chat_view(cb.message, cb.from_user.id, chat_id, viewer_role=role, page=page, edit=True)
+    await cb.answer()
+
+
+@buyer_router.callback_query(F.data.startswith("chat:quick:"))
+async def chat_quick_cb(cb: CallbackQuery):
+    parts = cb.data.split(":")
+    chat_id = int(parts[2])
+    q_idx = int(parts[3])
+    if not (0 <= q_idx < len(_CHAT_QUICK_TEMPLATES)):
+        return await cb.answer("❌ خيار غير صالح.", show_alert=True)
+    ok = await _send_encrypted_chat_msg(
+        cb.bot, chat_id, cb.from_user.id, "buyer", _CHAT_QUICK_TEMPLATES[q_idx]
+    )
+    if not ok:
+        return await cb.answer("❌ تعذر إرسال الرسالة.", show_alert=True)
+    await cb.answer("✅ تم إرسال سؤالك المشفّر للبائع!")
+    await _render_chat_view(cb.message, cb.from_user.id, chat_id, viewer_role="buyer", page=1, edit=True)
+
+
+@buyer_router.callback_query(F.data.startswith("chat:write:"))
+async def chat_write_start_cb(cb: CallbackQuery, state: FSMContext):
+    parts = cb.data.split(":")
+    chat_id = int(parts[2])
+    role = parts[3]
+    uid = cb.from_user.id
+    async with Session() as s:
+        ch = await s.get(StoreChat, chat_id)
+        if not ch:
+            return await cb.answer("❌ المحادثة غير موجودة.", show_alert=True)
+        if (role == "buyer" and ch.buyer_tg_id != uid) or (role == "seller" and ch.seller_tg_id != uid):
+            return await cb.answer("⛔ غير مصرح.", show_alert=True)
+        if ch.status == "closed":
+            return await cb.answer("🔒 المحادثة مغلقة، أعد فتحها أولاً.", show_alert=True)
+
+    await state.set_state(StoreChatFSM.compose)
+    await state.update_data(chat_id=chat_id, role=role)
+    kb = InlineKeyboardMarkup(inline_keyboard=[
+        [InlineKeyboardButton(text="⏹️ إنهاء الكتابة وعرض المحادثة", callback_data=f"chat:stop:{chat_id}:{role}")]
+    ])
+    await cb.message.answer(
+        f"✍️🔒 <b>وضع المحادثة المشفّرة مفعّل (محادثة #{chat_id})</b>\n"
+        f"━━━━━━━━━━━━━━━\n"
+        f"✦ أرسل رسالتك النصية أو صورة (مع وصف اختياري) الآن.\n"
+        f"✦ يمكنك إرسال عدة رسائل متتالية وسيتم تشفيرها وتوصيلها فوراً دون كشف رقم هاتفك.\n"
+        f"✦ اضغط الزر أدناه للخروج من وضع الكتابة.",
+        reply_markup=kb,
+    )
+    await cb.answer()
+
+
+@buyer_router.callback_query(F.data.startswith("chat:stop:"))
+async def chat_write_stop_cb(cb: CallbackQuery, state: FSMContext):
+    await state.clear()
+    parts = cb.data.split(":")
+    chat_id = int(parts[2])
+    role = parts[3]
+    await _render_chat_view(cb.message, cb.from_user.id, chat_id, viewer_role=role, page=1, edit=True)
+    await cb.answer("✅ تم إغلاق وضع الكتابة.")
+
+
+@buyer_router.message(StoreChatFSM.compose)
+async def chat_compose_receive(message: Message, state: FSMContext):
+    data = await state.get_data()
+    chat_id = int(data.get("chat_id") or 0)
+    role = str(data.get("role") or "buyer")
+    if not chat_id:
+        await state.clear()
+        return
+
+    photo_id = message.photo[-1].file_id if message.photo else None
+    text = (message.caption if photo_id else message.text) or ""
+    if not text.strip() and not photo_id:
+        return await message.answer("⚠️ يرجى إرسال نص أو صورة فقط داخل المحادثة المشفّرة.")
+
+    ok = await _send_encrypted_chat_msg(
+        message.bot, chat_id, message.from_user.id, role, text, photo_file_id=photo_id
+    )
+    if not ok:
+        await state.clear()
+        return await message.answer("❌ تعذر إرسال الرسالة.")
+
+    kb = InlineKeyboardMarkup(inline_keyboard=[
+        [
+            InlineKeyboardButton(text="📂 عرض المحادثة", callback_data=f"chat:stop:{chat_id}:{role}"),
+            InlineKeyboardButton(text="⏹️ إنهاء الكتابة", callback_data=f"chat:stop:{chat_id}:{role}"),
+        ]
+    ])
+    await message.answer("✅🔒 <b>تم تشفير رسالتك وإرسالها بنجاح!</b>\n<i>يمكنك إرسال رسالة أخرى أو إنهاء الكتابة.</i>", reply_markup=kb)
+
+
+@buyer_router.callback_query(F.data.startswith("chat:photos:"))
+async def chat_photos_cb(cb: CallbackQuery):
+    parts = cb.data.split(":")
+    chat_id = int(parts[2])
+    role = parts[3]
+    uid = cb.from_user.id
+    async with Session() as s:
+        ch = await s.get(StoreChat, chat_id)
+        if not ch:
+            return await cb.answer("❌ غير موجودة.", show_alert=True)
+        if role == "buyer" and ch.buyer_tg_id != uid:
+            return await cb.answer("⛔ غير مصرح.", show_alert=True)
+        if role == "seller" and ch.seller_tg_id != uid:
+            return await cb.answer("⛔ غير مصرح.", show_alert=True)
+        if role == "admin" and not is_admin(uid):
+            return await cb.answer("⛔ غير مصرح.", show_alert=True)
+        photos = (
+            await s.execute(
+                select(StoreChatMessage)
+                .where(StoreChatMessage.chat_id == chat_id, StoreChatMessage.photo_file_id.is_not(None))
+                .order_by(StoreChatMessage.created_at.desc())
+                .limit(6)
+            )
+        ).scalars().all()
+    if not photos:
+        return await cb.answer("📭 لا توجد صور مرفقة في هذه المحادثة.", show_alert=True)
+    await cb.answer(f"🖼️ جاري إرسال آخر {len(photos)} صور...")
+    for pm in reversed(photos):
+        who = "🛍️ المشتري" if pm.sender_role == "buyer" else ("🏪 البائع" if pm.sender_role == "seller" else "🛡️ الإدارة")
+        cap = _chat_decrypt(pm.body_enc)
+        txt = f"🖼️ <b>{who}</b> ({pm.created_at.strftime('%Y-%m-%d %H:%M')})" + (f"\n{esc(cap)}" if cap else "")
+        with suppress(Exception):
+            await cb.message.answer_photo(photo=pm.photo_file_id, caption=txt[:1024])
+
+
+@buyer_router.callback_query(F.data.startswith("chat:toggle:"))
+async def chat_toggle_cb(cb: CallbackQuery):
+    parts = cb.data.split(":")
+    chat_id = int(parts[2])
+    role = parts[3]
+    uid = cb.from_user.id
+    async with Session() as s:
+        ch = await s.get(StoreChat, chat_id)
+        if not ch:
+            return await cb.answer("❌ غير موجودة.", show_alert=True)
+        if (role == "buyer" and ch.buyer_tg_id != uid) or (role == "seller" and ch.seller_tg_id != uid):
+            return await cb.answer("⛔ غير مصرح.", show_alert=True)
+        if ch.status == "disputed":
+            return await cb.answer("🚨 المحادثة قيد مراجعة الإدارة ولا يمكن إغلاقها الآن.", show_alert=True)
+        ch.status = "open" if ch.status == "closed" else "closed"
+        new_st = ch.status
+        await s.commit()
+    await cb.answer("🔓 تم إعادة فتح المحادثة." if new_st == "open" else "🔒 تم إغلاق المحادثة مع حفظ الأرشيف.", show_alert=True)
+    await _render_chat_view(cb.message, uid, chat_id, viewer_role=role, page=1, edit=True)
+
+
+@buyer_router.callback_query(F.data.startswith("chat:dispute:"))
+async def chat_dispute_cb(cb: CallbackQuery):
+    parts = cb.data.split(":")
+    chat_id = int(parts[2])
+    role = parts[3]
+    uid = cb.from_user.id
+    async with Session() as s:
+        ch = await s.get(StoreChat, chat_id)
+        if not ch:
+            return await cb.answer("❌ غير موجودة.", show_alert=True)
+        if (role == "buyer" and ch.buyer_tg_id != uid) or (role == "seller" and ch.seller_tg_id != uid):
+            return await cb.answer("⛔ غير مصرح.", show_alert=True)
+        store = await s.get(Store, ch.store_id)
+        ch.status = "disputed"
+        await s.commit()
+        store_name = store.name if store else f"متجر #{ch.store_id}"
+        subj = ch.subject
+
+    reporter = "🛍️ المشتري" if role == "buyer" else "🏪 البائع"
+    admin_kb = InlineKeyboardMarkup(inline_keyboard=[
+        [InlineKeyboardButton(text=f"🔍 فحص المحادثة المشفّرة #{chat_id}", callback_data=f"admin:chat_view:{chat_id}:1")]
+    ])
+    for aid in ADMIN_IDS:
+        with suppress(Exception):
+            await cb.bot.send_message(
+                aid,
+                f"🚨⚖️ <b>تنبيه نزاع في محادثة مشفّرة #{chat_id}</b>\n"
+                f"━━━━━━━━━━━━━━━\n"
+                f"✦ <b>المُبلِّغ:</b> {reporter} (<code>{uid}</code>)\n"
+                f"✦ <b>المتجر:</b> {esc(store_name)}\n"
+                f"✦ <b>الموضوع:</b> {esc(subj)}\n"
+                f"━━━━━━━━━━━━━━━\n"
+                f"اضغط أدناه لفحص سجل المحادثة الكامل والتدخل لحماية الطرفين.",
+                reply_markup=admin_kb,
+            )
+    await cb.answer("🚨 تم تصعيد المحادثة للإدارة لحماية حقوقك!", show_alert=True)
+    await _render_chat_view(cb.message, uid, chat_id, viewer_role=role, page=1, edit=True)
+
+
+# ─── Admin Dispute Audit & Mediation for Encrypted Chats ───
+
+@admin_router.callback_query(F.data.startswith("admin:chats:"))
+async def admin_chats_list_cb(cb: CallbackQuery, state: FSMContext):
+    if not is_admin(cb.from_user.id):
+        return await cb.answer("⛔", show_alert=True)
+    await state.clear()
+    page = int(cb.data.split(":")[2]) if len(cb.data.split(":")) > 2 and cb.data.split(":")[2].isdigit() else 1
+    per_page = 8
+    async with Session() as s:
+        all_chats = (
+            await s.execute(
+                select(StoreChat).order_by(
+                    case((StoreChat.status == "disputed", 0), else_=1),
+                    StoreChat.last_message_at.desc(),
+                )
+            )
+        ).scalars().all()
+        total = len(all_chats)
+        disp_cnt = sum(1 for c in all_chats if c.status == "disputed")
+        total_pages = max(1, (total + per_page - 1) // per_page)
+        page = max(1, min(page, total_pages))
+        slice_chats = all_chats[(page - 1) * per_page : page * per_page]
+        st_ids = list({c.store_id for c in slice_chats})
+        st_map = {}
+        if st_ids:
+            st_objs = (await s.execute(select(Store).where(Store.id.in_(st_ids)))).scalars().all()
+            st_map = {x.id: x.name for x in st_objs}
+
+    rows = []
+    for ch in slice_chats:
+        icon = "🚨" if ch.status == "disputed" else ("🔒" if ch.status == "closed" else "💬")
+        sname = st_map.get(ch.store_id, f"#{ch.store_id}")
+        rows.append([
+            InlineKeyboardButton(
+                text=f"{icon} #{ch.id} | {sname[:18]} — {ch.subject[:20]}",
+                callback_data=f"admin:chat_view:{ch.id}:1",
+            )
+        ])
+    nav = []
+    if page > 1:
+        nav.append(InlineKeyboardButton(text="◀️ السابق", callback_data=f"admin:chats:{page - 1}"))
+    if page < total_pages:
+        nav.append(InlineKeyboardButton(text="التالي ▶️", callback_data=f"admin:chats:{page + 1}"))
+    if nav:
+        rows.append(nav)
+    rows.append([InlineKeyboardButton(text="↩️ لوحة الإدارة", callback_data="nav:admin")])
+
+    txt = (
+        f"🛡️💬 <b>إدارة المحادثات المشفّرة والنزاعات</b>\n"
+        f"━━━━━━━━━━━━━━━\n"
+        f"✦ 🚨 <b>نزاعات مفتوحة:</b> {disp_cnt}\n"
+        f"✦ 📊 <b>إجمالي المحادثات:</b> {total} (صفحة {page}/{total_pages})\n"
+        f"━━━━━━━━━━━━━━━\n"
+        f"اختر أي محادثة لفك تشفيرها للمراجعة الإدارية أو التدخل:"
+    )
+    try:
+        await cb.message.edit_text(txt, reply_markup=InlineKeyboardMarkup(inline_keyboard=rows))
+    except Exception:
+        await cb.message.answer(txt, reply_markup=InlineKeyboardMarkup(inline_keyboard=rows))
+    await cb.answer()
+
+
+@admin_router.callback_query(F.data.startswith("admin:chat_view:"))
+async def admin_chat_view_cb(cb: CallbackQuery, state: FSMContext):
+    if not is_admin(cb.from_user.id):
+        return await cb.answer("⛔", show_alert=True)
+    await state.clear()
+    parts = cb.data.split(":")
+    chat_id = int(parts[2])
+    page = int(parts[3]) if len(parts) > 3 and parts[3].isdigit() else 1
+    await _render_chat_view(cb.message, cb.from_user.id, chat_id, viewer_role="admin", page=page, edit=True)
+    await cb.answer()
+
+
+@admin_router.callback_query(F.data.startswith("admin:chat_msg:"))
+async def admin_chat_msg_start_cb(cb: CallbackQuery, state: FSMContext):
+    if not is_admin(cb.from_user.id):
+        return await cb.answer("⛔", show_alert=True)
+    chat_id = int(cb.data.split(":")[2])
+    await state.set_state(StoreChatFSM.admin_note)
+    await state.update_data(chat_id=chat_id)
+    await cb.message.answer(
+        f"🛡️ <b>إرسال رسالة إدارية رسمية داخل المحادثة #{chat_id}</b>\n"
+        f"ستصل هذه الرسالة للمشتري والبائع معاً وتُسجّل في الأرشيف.\n"
+        f"أكتب رسالتك الآن:",
+        reply_markup=InlineKeyboardMarkup(inline_keyboard=[
+            [InlineKeyboardButton(text="❌ إلغاء", callback_data=f"admin:chat_view:{chat_id}:1")]
+        ]),
+    )
+    await cb.answer()
+
+
+@admin_router.message(StoreChatFSM.admin_note)
+async def admin_chat_msg_send(message: Message, state: FSMContext):
+    if not is_admin(message.from_user.id):
+        await state.clear()
+        return
+    data = await state.get_data()
+    chat_id = int(data.get("chat_id") or 0)
+    await state.clear()
+    photo_id = message.photo[-1].file_id if message.photo else None
+    text = (message.caption if photo_id else message.text) or ""
+    ok = await _send_encrypted_chat_msg(message.bot, chat_id, message.from_user.id, "admin", text, photo_file_id=photo_id)
+    if ok:
+        await message.answer("✅ تم إرسال الرسالة الإدارية للطرفين بنجاح.")
+    else:
+        await message.answer("❌ تعذر الإرسال.")
+    await _render_chat_view(message, message.from_user.id, chat_id, viewer_role="admin", page=1, edit=False)
+
+
+@admin_router.callback_query(F.data.startswith("admin:chat_resolve:"))
+async def admin_chat_resolve_cb(cb: CallbackQuery):
+    if not is_admin(cb.from_user.id):
+        return await cb.answer("⛔", show_alert=True)
+    chat_id = int(cb.data.split(":")[2])
+    async with Session() as s:
+        ch = await s.get(StoreChat, chat_id)
+        if not ch:
+            return await cb.answer("❌ غير موجودة.", show_alert=True)
+        ch.status = "open"
+        await s.commit()
+    await cb.answer("✅ تم إنهاء حالة النزاع وإعادة فتح المحادثة.", show_alert=True)
+    await _render_chat_view(cb.message, cb.from_user.id, chat_id, viewer_role="admin", page=1, edit=True)
 
 
 # ════════════════════════════════════════════════════════════════════
