@@ -2464,6 +2464,7 @@ class Product(Base):
     variations: Mapped[str] = mapped_column(String(200), default="")
     is_out_of_stock: Mapped[bool] = mapped_column(Boolean, default=False)
     is_deleted: Mapped[bool] = mapped_column(Boolean, default=False, index=True)
+    fb_post_id: Mapped[str] = mapped_column(String(120), default="")
     created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
 
     store = relationship("Store", back_populates="products")
@@ -2515,6 +2516,8 @@ class Order(Base):
     price: Mapped[float] = mapped_column(Float)
     delivery_fee: Mapped[float] = mapped_column(Float, default=0.0)
     status: Mapped[str] = mapped_column(String(20), default="pending", index=True)
+    fb_source_ref: Mapped[str] = mapped_column(String(120), default="", index=True)
+    fb_cod_confirmed: Mapped[str] = mapped_column(String(20), default="")
     created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
 
     product = relationship("Product", back_populates="orders")
@@ -2839,6 +2842,7 @@ class MessengerUser(Base):
     saved_address: Mapped[str] = mapped_column(String(300), default="")
     fsm_state: Mapped[str] = mapped_column(String(60), default="")
     fsm_data: Mapped[str] = mapped_column(Text, default="{}")
+    last_ref: Mapped[str] = mapped_column(String(120), default="")
     last_active_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
     created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
 
@@ -2879,6 +2883,17 @@ class FbCommentLog(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
 
 
+class FbAdLead(Base):
+    __tablename__ = "fb_ad_leads"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    psid: Mapped[str] = mapped_column(String(120), index=True)
+    ref_code: Mapped[str] = mapped_column(String(120), index=True)
+    ad_id: Mapped[str] = mapped_column(String(120), default="")
+    product_id: Mapped[Optional[int]] = mapped_column(Integer, nullable=True, index=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
+
+
 async def _ensure_schema_columns(conn) -> None:
     """Safely add new columns to existing tables BEFORE/AFTER create_all so upgrades never fail on new indexes."""
     migrations = [
@@ -2898,6 +2913,7 @@ async def _ensure_schema_columns(conn) -> None:
         ("stores", "delivery_company", "VARCHAR(40) DEFAULT ''"),
         ("stores", "featured_badge", "VARCHAR(50) DEFAULT ''"),
         ("products", "is_deleted", "BOOLEAN DEFAULT 0"),
+        ("products", "fb_post_id", "VARCHAR(120) DEFAULT ''"),
         ("cart_items", "quantity", "INTEGER DEFAULT 1"),
         ("orders", "store_id", "INTEGER"),
         ("orders", "product_title", "VARCHAR(200) DEFAULT ''"),
@@ -2907,6 +2923,9 @@ async def _ensure_schema_columns(conn) -> None:
         ("orders", "delivery_type", "VARCHAR(20) DEFAULT 'home'"),
         ("orders", "tracking_info", "VARCHAR(300) DEFAULT ''"),
         ("orders", "deposit_proof", "VARCHAR(200) DEFAULT ''"),
+        ("orders", "fb_source_ref", "VARCHAR(120) DEFAULT ''"),
+        ("orders", "fb_cod_confirmed", "VARCHAR(20) DEFAULT ''"),
+        ("messenger_users", "last_ref", "VARCHAR(120) DEFAULT ''"),
         ("ad_requests", "payment_proof", "VARCHAR(200) DEFAULT ''"),
         ("ad_requests", "proof_unique_id", "VARCHAR(200) DEFAULT ''"),
         ("ad_requests", "ref_code", "VARCHAR(40) DEFAULT ''"),
@@ -3009,6 +3028,7 @@ async def seed_categories(session_factory: async_sessionmaker) -> None:
 
 buyer_router = Router()
 seller_router = Router()
+admin_router = seller_router
 
 BOT_USERNAME: str = ""
 
@@ -10816,6 +10836,9 @@ async def admin_approve_product(cb: CallbackQuery):
         with suppress(Exception):
             await evaluate_user_badges(cb.bot, owner_id, notify=True)
     posted_ch = await publish_product_to_channel(cb.bot, pid)
+    posted_fb = False
+    with suppress(Exception):
+        posted_fb, _ = await publish_product_to_facebook_page(cb.bot, pid, force=False)
     if followers:
         async def _notify_approved_followers():
             for fid in followers:
@@ -10834,7 +10857,8 @@ async def admin_approve_product(cb: CallbackQuery):
     with suppress(Exception):
         await cb.message.edit_reply_markup(reply_markup=None)
     ch_note = "\n📢 تم النشر تلقائياً في القناة." if posted_ch else ""
-    await cb.message.answer("✅ " + t("ar", "approved") + ch_note)
+    fb_note = "\n📘 تم النشر تلقائياً على صفحة فيسبوك + تفعيل رد التعليقات!" if posted_fb else ""
+    await cb.message.answer("✅ " + t("ar", "approved") + ch_note + fb_note)
     await cb.answer()
 
 
@@ -15112,6 +15136,7 @@ async def _fb_finalize_order(bot: Optional[Bot], psid: str, mu: MessengerUser, d
     wilaya_code = str(data.get("wilaya") or "").strip()
     delivery_type = str(data.get("delivery_type") or "home").strip()
     buyer_address = str(data.get("address") or "").strip()[:300]
+    source_ref = str(data.get("source_ref") or mu.last_ref or "").strip()[:115]
 
     async with Session() as s:
         p = await s.get(Product, pid)
@@ -15127,6 +15152,12 @@ async def _fb_finalize_order(bot: Optional[Bot], psid: str, mu: MessengerUser, d
         unit_price = _current_price(p)
         total_price = unit_price + fee
 
+        note_lbl = "📘 طلب عبر فيسبوك ماسنجر"
+        if source_ref.startswith("live:"):
+            note_lbl = f"🔴 طلب عبر بث فيسبوك المباشر ({source_ref})"
+        elif source_ref.startswith("ad:"):
+            note_lbl = f"🎯 طلب عبر إعلان فيسبوك ({source_ref[3:]})"
+
         order = Order(
             product_id=p.id,
             store_id=st.id,
@@ -15138,13 +15169,15 @@ async def _fb_finalize_order(bot: Optional[Bot], psid: str, mu: MessengerUser, d
             buyer_phone=buyer_phone,
             buyer_wilaya=wilaya_code,
             buyer_address=buyer_address,
-            buyer_note="📘 طلب عبر فيسبوك ماسنجر",
+            buyer_note=note_lbl[:200],
             variation="",
             quantity=1,
             delivery_type=delivery_type,
             price=unit_price,
             delivery_fee=fee,
             status="pending",
+            fb_source_ref=source_ref,
+            fb_cod_confirmed="pending",
         )
         s.add(order)
         if p.stock_quantity and p.stock_quantity > 0:
@@ -15171,6 +15204,14 @@ async def _fb_finalize_order(bot: Optional[Bot], psid: str, mu: MessengerUser, d
 
     w_lbl = wilaya_label(wilaya_code, "ar") if wilaya_code else "غير محددة"
     dtype_lbl = "🏢 مكتب التوصيل (Stop Desk)" if delivery_type == "desk" else "🏠 باب المنزل"
+    src_line = ""
+    if source_ref.startswith("live:"):
+        src_line = f"\n🔴 <b>المصدر:</b> بث فيسبوك المباشر (<code>{esc(source_ref)}</code>)"
+    elif source_ref.startswith("ad:"):
+        src_line = f"\n🎯 <b>المصدر:</b> إعلان مموّل فيسبوك (<code>{esc(source_ref[3:])}</code>)"
+    elif source_ref:
+        src_line = f"\n🔗 <b>المصدر:</b> <code>{esc(source_ref)}</code>"
+
     if bot and seller_tg_id > 0:
         seller_msg = (
             f"📘🔔 <b>طلب جديد من فيسبوك ماسنجر! (#{oid})</b>\n"
@@ -15182,7 +15223,9 @@ async def _fb_finalize_order(bot: Optional[Bot], psid: str, mu: MessengerUser, d
             f"🗺️ <b>الولاية:</b> {esc(w_lbl)}\n"
             f"📍 <b>العنوان:</b> {esc(buyer_address)}\n"
             f"🚚 <b>التوصيل:</b> {dtype_lbl} ({fee:g} {esc(prod_curr)})\n"
-            f"💰 <b>الإجمالي:</b> <b>{total_price:g} {esc(prod_curr)}</b>\n"
+            f"💰 <b>الإجمالي:</b> <b>{total_price:g} {esc(prod_curr)}</b>"
+            f"{src_line}\n"
+            f"⏳ <b>تأكيد الاستلام (COD):</b> بانتظار تأكيد الزبون\n"
             f"━━━━━━━━━━━━━━━\n"
             f"✨ <i>أي تحديث لحالة الطلب أو رسالة شات ستصل فوراً للزبون على فيسبوك!</i>"
         )
@@ -15192,7 +15235,10 @@ async def _fb_finalize_order(bot: Optional[Bot], psid: str, mu: MessengerUser, d
                 InlineKeyboardButton(text="✅ مكتمل", callback_data=f"ord_st:{oid}:completed"),
             ],
             [
-                InlineKeyboardButton(text="🔒 مراسلة الزبون (ماسنجر)", callback_data=f"chat:start_order:{oid}"),
+                InlineKeyboardButton(text="📲 طلب تأكيد الزبون (COD)", callback_data=f"ord_fb_cod:{oid}"),
+                InlineKeyboardButton(text="🔒 مراسلة الزبون", callback_data=f"chat:start_order:{oid}"),
+            ],
+            [
                 InlineKeyboardButton(text="❌ إلغاء", callback_data=f"ord_st:{oid}:cancelled"),
             ],
         ])
@@ -15208,13 +15254,249 @@ async def _fb_finalize_order(bot: Optional[Bot], psid: str, mu: MessengerUser, d
         f"🗺️ الولاية: {w_lbl} ({dtype_lbl})\n"
         f"💰 الإجمالي: {total_price:g} {prod_curr}\n"
         f"━━━━━━━━━━━━━━━\n"
-        f"📩 تم إرسال طلبك فوراً للبائع وستصلك هنا إشعارات الشحن والتتبع تلقائياً!",
+        f"⚡ لتسريع الشحن، اضغط «✅ أؤكد استلام الطرد» الآن لتثبيت طلبك لدى البائع:",
         quick_replies=[
+            ("✅ أؤكد استلام الطرد", f"FB_COD_CONFIRM:{oid}"),
+            ("❌ إلغاء الطلب", f"FB_COD_CANCEL:{oid}"),
             ("💬 مراسلة البائع", f"FB_CHAT_ORD:{oid}"),
             ("📦 تتبع طلباتي", "FB_ORDERS"),
-            ("🛍️ تصفح المزيد", "FB_BROWSE:1"),
         ],
     )
+
+
+@seller_router.callback_query(F.data.startswith("ord_fb_cod:"))
+async def cb_seller_send_fb_cod_confirm(call: CallbackQuery):
+    try:
+        oid = int(call.data.split(":")[1])
+    except Exception:
+        return await call.answer("❌", show_alert=True)
+    async with Session() as s:
+        o = await s.get(Order, oid)
+        if not o:
+            return await call.answer("الطلب غير موجود", show_alert=True)
+        if o.seller_tg_id != call.from_user.id and not is_admin(call.from_user.id):
+            return await call.answer("⛔ غير مصرح", show_alert=True)
+        if o.buyer_tg_id >= 0:
+            return await call.answer("هذا الطلب من تيليجرام وليس من فيسبوك ماسنجر.", show_alert=True)
+        if o.status != "pending":
+            return await call.answer(f"حالة الطلب الحالية: {o.status}", show_alert=True)
+        o.fb_cod_confirmed = "pending"
+        buyer_uid = o.buyer_tg_id
+        ptitle = o.product_title
+        tot = float(o.price or 0.0) + float(o.delivery_fee or 0.0)
+        curr = o.product_currency or DEFAULT_CURRENCY
+        w_lbl = wilaya_label(o.buyer_wilaya, "ar") if o.buyer_wilaya else "—"
+        await s.commit()
+
+    sent = await messenger_notify_bridge_uid(
+        buyer_uid,
+        f"📦🔔 تذكير لتأكيد شحن طلبك #{oid}\n"
+        f"━━━━━━━━━━━━━━━\n"
+        f"🏷️ المنتج: {ptitle}\n"
+        f"🗺️ الولاية: {w_lbl}\n"
+        f"💰 الإجمالي عند الاستلام: {tot:g} {curr}\n"
+        f"━━━━━━━━━━━━━━━\n"
+        f"هل تؤكد جدية الطلب وجاهزيتك للاستلام ليتم شحنه اليوم؟",
+        quick_replies=[
+            ("✅ أؤكد استلام الطرد", f"FB_COD_CONFIRM:{oid}"),
+            ("❌ إلغاء الطلب", f"FB_COD_CANCEL:{oid}"),
+            ("💬 مراسلة البائع", f"FB_CHAT_ORD:{oid}"),
+        ],
+    )
+    if sent:
+        await call.answer("✅ تم إرسال رسالة تأكيد الاستلام للزبون على ماسنجر!", show_alert=True)
+    else:
+        await call.answer("⚠️ تعذّر الإرسال (قد تكون نافذة 24 ساعة في ماسنجر قد انتهت).", show_alert=True)
+
+
+# ─── Smart Algerian Dialect & Price Filter Search (Idea 6) ───
+
+_FB_SMART_STOPWORDS: Final[set[str]] = {
+    "حوسلي", "نحوس", "ابحث", "بحث", "على", "علا", "في", "من", "الى", "عندكم", "كاين",
+    "اريد", "نحب", "بغيت", "شحال", "بكم", "السعر", "سعر", "ثمن", "الثمن", "سومه",
+    "اقل", "تحت", "اكثر", "فوق", "بين", "دج", "دينار", "دا", "جزايري", "جزائري",
+    "منتج", "منتجات", "حاجه", "حاجة", "عفسه", "عفسة", "مليحه", "مليحة", "رخيصه", "رخيصة",
+    "توصيل", "التوصيل", "للولايه", "لولايه", "ولايه", "هل", "ممكن", "فضلك", "شكرا",
+    "je", "cherche", "prix", "moins", "plus", "de", "du", "des", "la", "le", "les",
+    "un", "une", "pour", "avec", "svp", "dzd", "da", "tarif", "combien", "dispo", "est",
+    "que", "vous", "avez", "livraison", "vers", "a", "au",
+}
+_FB_DELIVERY_WORDS: Final[tuple[str, ...]] = ("توصيل", "الشحن", "شحن", "livraison", "stop desk", "ستوب ديسك", "مكتب")
+
+
+def _fb_parse_smart_query(raw_text: str) -> dict[str, Any]:
+    """Parse natural Algerian/Arabic/French buyer queries for price bounds, wilaya delivery info, and clean keywords."""
+    norm = _fb_normalize_ar(raw_text)
+    is_delivery_q = any(w in norm for w in _FB_DELIVERY_WORDS)
+
+    min_price: Optional[float] = None
+    max_price: Optional[float] = None
+
+    # Price range: "بين 2000 و 5000" / "entre 2000 et 5000"
+    m_range = re.search(r"(?:بين|entre)\s+(\d{2,7})\s*(?:و|et|-)\s*(\d{2,7})", norm)
+    if m_range:
+        a, b = float(m_range.group(1)), float(m_range.group(2))
+        min_price, max_price = min(a, b), max(a, b)
+    else:
+        m_max = re.search(r"(?:اقل من|تحت|حد اقصي|moins de|max|<=|<)\s*(\d{2,7})", norm)
+        if m_max:
+            max_price = float(m_max.group(1))
+        m_min = re.search(r"(?:اكثر من|فوق|ابتداء من|plus de|min|>=|>)\s*(\d{2,7})", norm)
+        if m_min:
+            min_price = float(m_min.group(1))
+
+    # Detect Algerian wilaya inside delivery questions (e.g., "شحال التوصيل لوهران")
+    wilaya_code: Optional[str] = None
+    if is_delivery_q:
+        for code, ar_name in ALGERIA_WILAYAS.items():
+            fr_name = ALGERIA_WILAYAS_FR.get(code, "").lower()
+            ar_n = _fb_normalize_ar(ar_name)
+            if (len(ar_n) >= 3 and ar_n in norm) or (fr_name and len(fr_name) >= 3 and fr_name in norm):
+                wilaya_code = code
+                break
+        if not wilaya_code:
+            m_w = re.search(r"(?:ولايه|wilaya)\s*(\d{1,2})\b", norm)
+            if m_w:
+                wilaya_code = _match_algeria_wilaya(m_w.group(1))
+
+    # Extract clean search keywords (strip numbers, punctuation, and stopwords)
+    cleaned = re.sub(r"[^\w\u0600-\u06ff\s]", " ", norm)
+    tokens: list[str] = []
+    for tok in cleaned.split():
+        if tok.isdigit() or len(tok) < 2:
+            continue
+        if tok in _FB_SMART_STOPWORDS:
+            continue
+        # Strip leading Arabic prefix "ل" for wilaya names in delivery queries
+        tokens.append(tok)
+
+    return {
+        "is_delivery_q": is_delivery_q,
+        "wilaya_code": wilaya_code,
+        "min_price": min_price,
+        "max_price": max_price,
+        "tokens": tokens[:5],
+        "raw": raw_text.strip()[:80],
+    }
+
+
+async def _fb_run_smart_search(psid: str, raw_query: str) -> bool:
+    """Execute smart Algerian dialect + price-filter search or delivery inquiry. Returns True if handled."""
+    parsed = _fb_parse_smart_query(raw_query)
+
+    # Case 1: Delivery inquiry (e.g., "توصيل لوهران شحال؟")
+    if parsed["is_delivery_q"] and not parsed["tokens"] and parsed["max_price"] is None:
+        w_code = parsed["wilaya_code"]
+        if w_code:
+            w_name = wilaya_label(w_code, "ar")
+            async with Session() as s:
+                avg_home = (
+                    await s.execute(
+                        select(func.avg(StoreDeliveryRate.home_fee)).where(
+                            StoreDeliveryRate.wilaya_code == w_code,
+                            StoreDeliveryRate.home_fee > 0,
+                        )
+                    )
+                ).scalar()
+                avg_desk = (
+                    await s.execute(
+                        select(func.avg(StoreDeliveryRate.desk_fee)).where(
+                            StoreDeliveryRate.wilaya_code == w_code,
+                            StoreDeliveryRate.desk_fee > 0,
+                        )
+                    )
+                ).scalar()
+            fee_hint = ""
+            if avg_home or avg_desk:
+                h_str = f"{int(round(avg_home))} {DEFAULT_CURRENCY}" if avg_home else "حسب المتجر"
+                d_str = f"{int(round(avg_desk))} {DEFAULT_CURRENCY}" if avg_desk else "حسب المتجر"
+                fee_hint = f"\n🏠 متوسط التوصيل للمنزل: {h_str}\n🏢 متوسط مكتب التوصيل (Stop Desk): {d_str}\n"
+            await _fb_send_text(
+                psid,
+                f"🚚 التوصيل متوفر إلى ولاية {w_name}!\n"
+                f"{fee_hint}"
+                "💵 الدفع عند الاستلام (COD) — يظهر السعر الدقيق لكل متجر تلقائياً عند الطلب.\n"
+                "اختر «🛍️ تصفح المنتجات» لاختيار منتجك الآن:",
+                quick_replies=_fb_home_quick_replies(),
+            )
+            return True
+        await _fb_send_text(
+            psid,
+            "🚚 التوصيل متوفر إلى جميع ولايات الجزائر الـ 58 (باب المنزل + مكتب التوصيل Stop Desk)!\n"
+            "💵 الدفع عند الاستلام — اكتب اسم ولايتك أو تصفح المنتجات لاختيار طلبك:",
+            quick_replies=_fb_home_quick_replies(),
+        )
+        return True
+
+    tokens: list[str] = parsed["tokens"]
+    min_p: Optional[float] = parsed["min_price"]
+    max_p: Optional[float] = parsed["max_price"]
+    if not tokens and min_p is None and max_p is None:
+        return False
+
+    async with Session() as s:
+        rows = (
+            await s.execute(
+                select(Product)
+                .where(
+                    Product.status == "approved",
+                    Product.is_deleted.is_(False),
+                    Product.is_out_of_stock.is_(False),
+                )
+                .order_by(nullslast(Product.featured_until.desc()), Product.created_at.desc())
+                .limit(200)
+            )
+        ).scalars().all()
+
+        matched: list[Product] = []
+        for p in rows:
+            cur_p = _current_price(p)
+            if min_p is not None and cur_p < min_p:
+                continue
+            if max_p is not None and cur_p > max_p:
+                continue
+            if tokens:
+                hay = _fb_normalize_ar(f"{p.title} {p.description or ''}")
+                if not any(tok in hay for tok in tokens):
+                    continue
+            matched.append(p)
+
+        total = len(matched)
+        top_prods = matched[:_FB_CAROUSEL_LIMIT]
+        st_ids = list({p.store_id for p in top_prods})
+        st_map: dict[int, Store] = {}
+        if st_ids:
+            sts = (await s.execute(select(Store).where(Store.id.in_(st_ids)))).scalars().all()
+            st_map = {st.id: st for st in sts}
+
+    if total == 0:
+        if min_p is not None or max_p is not None:
+            bound_lbl = (
+                f"بين {min_p:g} و {max_p:g} {DEFAULT_CURRENCY}"
+                if (min_p is not None and max_p is not None)
+                else (f"أقل من {max_p:g} {DEFAULT_CURRENCY}" if max_p is not None else f"أكثر من {min_p:g} {DEFAULT_CURRENCY}")
+            )
+            await _fb_send_text(
+                psid,
+                f"😕 لم نجد منتجات مطابقة ({bound_lbl}). جرّب تصفح كل المنتجات المتوفرة:",
+                quick_replies=_fb_home_quick_replies(),
+            )
+            return True
+        return False
+
+    filter_parts: list[str] = []
+    if tokens:
+        filter_parts.append(" ".join(tokens))
+    if min_p is not None and max_p is not None:
+        filter_parts.append(f"بين {min_p:g} و {max_p:g} {DEFAULT_CURRENCY}")
+    elif max_p is not None:
+        filter_parts.append(f"أقل من {max_p:g} {DEFAULT_CURRENCY}")
+    elif min_p is not None:
+        filter_parts.append(f"أكثر من {min_p:g} {DEFAULT_CURRENCY}")
+
+    await _fb_send_text(psid, f"🧠 نتائج البحث الذكي ({' • '.join(filter_parts)}) — وجدنا {total} منتج:")
+    await _fb_render_products_carousel(psid, top_prods, st_map, 1, total, "FB_BROWSE", "")
+    return True
 
 
 async def _handle_messenger_event(
@@ -15223,6 +15505,8 @@ async def _handle_messenger_event(
     text: Optional[str] = None,
     payload: Optional[str] = None,
     sender_name: str = "",
+    referral_ref: str = "",
+    referral_ad_id: str = "",
 ) -> None:
     """Core unified Messenger buyer state machine & command router."""
     await _fb_typing_on(psid)
@@ -15251,6 +15535,159 @@ async def _handle_messenger_event(
     cmd = (payload or "").strip()
     clean_txt = (text or "").strip()
 
+    # ── Idea 1: Click-to-Messenger Ad Referral Tracking (ref=PROD_12 / STORE_3 / CAMPAIGN) ──
+    clean_ref = (referral_ref or "").strip()[:100]
+    if clean_ref:
+        await _set_fsm("", {})
+        ref_pid: Optional[int] = None
+        ref_sid: Optional[int] = None
+        m_p = re.match(r"^(?:PROD|P|PRODUCT)[_:-](\d+)$", clean_ref, re.IGNORECASE)
+        m_s = re.match(r"^(?:STORE|S)[_:-](\d+)$", clean_ref, re.IGNORECASE)
+        if m_p:
+            ref_pid = int(m_p.group(1))
+        elif m_s:
+            ref_sid = int(m_s.group(1))
+
+        async with Session() as s:
+            mu_row = await s.get(MessengerUser, mu.id)
+            if mu_row:
+                mu_row.last_ref = f"ad:{clean_ref}"[:115]
+            s.add(FbAdLead(
+                psid=psid,
+                ref_code=clean_ref,
+                ad_id=(referral_ad_id or "")[:115],
+                product_id=ref_pid,
+            ))
+            prod = await s.get(Product, ref_pid) if ref_pid else None
+            st_obj = await s.get(Store, prod.store_id) if (prod and prod.status == "approved" and not prod.is_deleted) else None
+            store_prods: list[Product] = []
+            target_store: Optional[Store] = None
+            if ref_sid:
+                target_store = await s.get(Store, ref_sid)
+                if target_store:
+                    store_prods = (
+                        await s.execute(
+                            select(Product)
+                            .where(
+                                Product.store_id == ref_sid,
+                                Product.status == "approved",
+                                Product.is_deleted.is_(False),
+                                Product.is_out_of_stock.is_(False),
+                            )
+                            .order_by(desc(Product.id))
+                            .limit(_FB_CAROUSEL_LIMIT)
+                        )
+                    ).scalars().all()
+            await s.commit()
+
+        if prod and prod.status == "approved" and not prod.is_deleted:
+            st_map = {st_obj.id: st_obj} if st_obj else {}
+            await _fb_send_text(
+                psid,
+                f"🎯✨ أهلاً بك! وصلت مباشرة من العرض الخاص لمنتج:\n🛍️ {prod.title}\n💰 السعر: {_current_price(prod):g} {prod.currency}\n🚚 التوصيل متوفر إلى 58 ولاية — اضغط «🛒 اطلب الآن» للطلب خلال 30 ثانية:",
+            )
+            await _fb_render_products_carousel(psid, [prod], st_map, 1, 1, "FB_BROWSE", "")
+            return
+        if target_store and store_prods:
+            await _fb_send_text(psid, f"🎯✨ أهلاً بك في متجر {target_store.name}! إليك أبرز منتجاتنا:")
+            await _fb_render_products_carousel(
+                psid, store_prods, {target_store.id: target_store}, 1, len(store_prods), "FB_BROWSE", ""
+            )
+            return
+
+    if cmd == "FB_DELIVERY_INFO":
+        await _set_fsm("", {})
+        await _fb_send_text(
+            psid,
+            "🚚✨ معلومات التوصيل والدفع:\n"
+            "━━━━━━━━━━━━━━━\n"
+            "✦ التوصيل متوفر إلى جميع ولايات الجزائر الـ 58.\n"
+            "✦ يمكنك اختيار التوصيل لباب المنزل 🏠 أو لمكتب شركة التوصيل 🏢 (Stop Desk).\n"
+            "✦ الدفع عند الاستلام (COD) بعد معاينة الطرد.\n"
+            "━━━━━━━━━━━━━━━\n"
+            "💡 اكتب مثلاً «توصيل لوهران» أو «ساعات أقل من 4000» للبحث الذكي، أو تصفح المنتجات الآن:",
+            quick_replies=_fb_home_quick_replies(),
+        )
+        return
+
+    # ── Idea 5: Pre-Shipment COD Confirmation (Anti-Retour) ──
+    if cmd.startswith("FB_COD_CONFIRM:"):
+        oid = int(cmd.split(":")[1]) if cmd.split(":")[1].isdigit() else 0
+        async with Session() as s:
+            o = await s.get(Order, oid)
+            if not o or o.buyer_tg_id != bridge_uid:
+                await _fb_send_text(psid, "❌ الطلب غير موجود.", quick_replies=_fb_home_quick_replies())
+                return
+            if o.status == "cancelled":
+                await _fb_send_text(psid, "⚠️ هذا الطلب ملغى مسبقاً.", quick_replies=_fb_home_quick_replies())
+                return
+            o.fb_cod_confirmed = "confirmed"
+            seller_uid = o.seller_tg_id
+            ptitle = o.product_title
+            bname = o.buyer_name
+            bphone = o.buyer_phone
+            await s.commit()
+        if bot and seller_uid > 0:
+            with suppress(Exception):
+                await bot.send_message(
+                    seller_uid,
+                    f"🟢✅ <b>تأكيد استلام (COD) من زبون فيسبوك!</b>\n"
+                    f"📦 <b>الطلب:</b> #{oid} — {esc(ptitle)}\n"
+                    f"👤 <b>الزبون:</b> {esc(bname)} (<code>{esc(bphone)}</code>)\n"
+                    f"🚚 <i>الزبون أكّد جديته واستعداده للاستلام — الطرد جاهز للشحن!</i>",
+                )
+        await _fb_send_text(
+            psid,
+            f"✅🎉 شكراً لك! تم تأكيد جدية طلبك #{oid} وإبلاغ البائع فوراً لتجهيز الطرد وشحنه إليك 🚚",
+            quick_replies=[
+                ("📦 تتبع طلباتي", "FB_ORDERS"),
+                ("💬 مراسلة البائع", f"FB_CHAT_ORD:{oid}"),
+                ("🛍️ تصفح المزيد", "FB_BROWSE:1"),
+            ],
+        )
+        return
+
+    if cmd.startswith("FB_COD_CANCEL:"):
+        oid = int(cmd.split(":")[1]) if cmd.split(":")[1].isdigit() else 0
+        async with Session() as s:
+            o = await s.get(Order, oid)
+            if not o or o.buyer_tg_id != bridge_uid:
+                await _fb_send_text(psid, "❌ الطلب غير موجود.", quick_replies=_fb_home_quick_replies())
+                return
+            if o.status != "pending":
+                await _fb_send_text(
+                    psid,
+                    f"ℹ️ لا يمكن إلغاء الطلب #{oid} لأن حالته الحالية: {o.status}. يمكنك مراسلة البائع.",
+                    quick_replies=[("💬 مراسلة البائع", f"FB_CHAT_ORD:{oid}"), ("🏠 القائمة", "FB_HOME")],
+                )
+                return
+            o.status = "cancelled"
+            o.fb_cod_confirmed = "cancelled"
+            if o.product_id:
+                p_row = await s.get(Product, o.product_id)
+                if p_row:
+                    p_row.stock_quantity = int(p_row.stock_quantity or 0) + int(o.quantity or 1)
+                    p_row.is_out_of_stock = False
+            seller_uid = o.seller_tg_id
+            ptitle = o.product_title
+            bname = o.buyer_name
+            await s.commit()
+        if bot and seller_uid > 0:
+            with suppress(Exception):
+                await bot.send_message(
+                    seller_uid,
+                    f"🔴❌ <b>ألغى زبون فيسبوك الطلب #{oid} قبل الشحن</b>\n"
+                    f"🛍️ <b>المنتج:</b> {esc(ptitle)}\n"
+                    f"👤 <b>الزبون:</b> {esc(bname)}\n"
+                    f"🛡️ <i>تم تجنب شحن طرد راجع وإعادة الكمية للمخزون تلقائياً.</i>",
+                )
+        await _fb_send_text(
+            psid,
+            f"🛑 تم إلغاء الطلب #{oid} بنجاح قبل الشحن. يمكنك تصفح منتجات أخرى في أي وقت!",
+            quick_replies=_fb_home_quick_replies(),
+        )
+        return
+
     if cmd == "FB_HOME" or clean_txt.lower() in ("start", "get_started", "menu", "الغاء", "إلغاء", "القائمة", "مرحبا", "مرحباً", "سلام", "السلام عليكم"):
         await _set_fsm("", {})
         await _fb_send_text(
@@ -15258,8 +15695,8 @@ async def _handle_messenger_event(
             "🛍️✨ أهلاً بك في متجر Market Bot عبر فيسبوك ماسنجر!\n"
             "━━━━━━━━━━━━━━━\n"
             "✦ تصفح أحدث المنتجات بالصور من مختلف المتاجر الجزائرية.\n"
-            "✦ اطلب خلال ثوانٍ ويصل طلبك فوراً للبائع.\n"
-            "✦ تواصل مباشرة مع البائع بسرية تامة وتتبع طلباتك من هنا!\n"
+            "✦ ابحث بالدارجة والسعر (مثال: «ساعة أقل من 4000 دج»).\n"
+            "✦ اطلب خلال ثوانٍ وتواصل مع البائع وتتبع طلباتك من هنا!\n"
             "━━━━━━━━━━━━━━━\n"
             "اختر ما تريد البدء به:",
             quick_replies=_fb_home_quick_replies(),
@@ -15296,7 +15733,7 @@ async def _handle_messenger_event(
         )
         return
 
-    if cmd.startswith("FB_DETAIL:"):
+    if cmd.startswith("FB_DETAIL:") or cmd.startswith("FB_PROD:"):
         pid = int(cmd.split(":")[1]) if cmd.split(":")[1].isdigit() else 0
         async with Session() as s:
             p = await s.get(Product, pid)
@@ -15335,7 +15772,8 @@ async def _handle_messenger_event(
         await _set_fsm("search", {})
         await _fb_send_text(
             psid,
-            "🔎 اكتب اسم المنتج الذي تبحث عنه الآن (مثال: ساعة، حذاء، هاتف، عطر):",
+            "🔎 اكتب ما تبحث عنه بالدارجة أو العربية أو الفرنسية (يدعم فلتر السعر أيضاً!):\n"
+            "مثال: «ساعة أقل من 4000» أو «حذاء رياضي» أو «توصيل لوهران»",
             quick_replies=[("❌ إلغاء", "FB_HOME")],
         )
         return
@@ -15531,7 +15969,8 @@ async def _handle_messenger_event(
                 )
                 return
 
-    if cmd.startswith("FB_ORDER:"):
+    if cmd.startswith("FB_ORDER:") or cmd.startswith("FB_ORDER_LIVE:"):
+        is_live_ord = cmd.startswith("FB_ORDER_LIVE:")
         pid = int(cmd.split(":")[1]) if cmd.split(":")[1].isdigit() else 0
         async with Session() as s:
             p = await s.get(Product, pid)
@@ -15541,14 +15980,18 @@ async def _handle_messenger_event(
             st = await s.get(Store, p.store_id)
             mu_row = await s.get(MessengerUser, mu.id)
             saved_name = mu_row.first_name if mu_row and mu_row.first_name and mu_row.first_name != "مشتري تجريبي" else ""
-        await _set_fsm("order_name", {"product_id": pid, "store_id": p.store_id, "title": p.title})
+        ord_fsm_data: dict[str, Any] = {"product_id": pid, "store_id": p.store_id, "title": p.title}
+        if is_live_ord:
+            ord_fsm_data["source_ref"] = f"live:PROD_{pid}"
+        await _set_fsm("order_name", ord_fsm_data)
         qrs = []
         if saved_name:
             qrs.append((saved_name, f"FB_USE_NAME:{saved_name}"))
         qrs.append(("❌ إلغاء الطلب", "FB_HOME"))
+        live_hdr = "🔴 حجز سريع من البث المباشر" if is_live_ord else "🛒 طلب سريع"
         await _fb_send_text(
             psid,
-            f"🛒 طلب سريع — {p.title}\n"
+            f"{live_hdr} — {p.title}\n"
             f"💰 السعر: {_current_price(p):g} {p.currency} | 🏪 {st.name if st else '-'}\n"
             f"━━━━━━━━━━━━━━━\n"
             f"1️⃣/4 اكتب اسمك الكامل:",
@@ -15557,30 +16000,14 @@ async def _handle_messenger_event(
         return
 
     if cur_state == "search" and clean_txt:
-        await _set_fsm("search_done", {"kw": clean_txt[:80]})
-        async with Session() as s:
-            like_kw = f"%{clean_txt[:80]}%"
-            conds = (
-                Product.status == "approved",
-                Product.is_deleted.is_(False),
-                or_(Product.title.ilike(like_kw), Product.description.ilike(like_kw)),
-            )
-            total = (await s.execute(select(func.count(Product.id)).where(*conds))).scalar() or 0
-            prods = (
-                await s.execute(
-                    select(Product)
-                    .where(*conds)
-                    .order_by(Product.created_at.desc())
-                    .limit(_FB_CAROUSEL_LIMIT)
-                )
-            ).scalars().all()
-            st_ids = list({p.store_id for p in prods})
-            st_map = {}
-            if st_ids:
-                sts = (await s.execute(select(Store).where(Store.id.in_(st_ids)))).scalars().all()
-                st_map = {st.id: st for st in sts}
-        await _fb_render_products_carousel(
-            psid, prods, st_map, 1, total, "FB_SEARCH_PG", f"😕 لم نجد منتجات مطابقة لـ «{clean_txt[:40]}»."
+        await _set_fsm("", {})
+        handled_smart = await _fb_run_smart_search(psid, clean_txt)
+        if handled_smart:
+            return
+        await _fb_send_text(
+            psid,
+            f"😕 لم نجد منتجات مطابقة لـ «{clean_txt[:40]}». جرّب كلمة أخرى أو تصفح الكل:",
+            quick_replies=_fb_home_quick_replies(),
         )
         return
 
@@ -15743,37 +16170,12 @@ async def _handle_messenger_event(
         return
 
     if clean_txt and len(clean_txt) >= 2:
-        await _set_fsm("search_done", {"kw": clean_txt[:80]})
-        async with Session() as s:
-            like_kw = f"%{clean_txt[:80]}%"
-            conds = (
-                Product.status == "approved",
-                Product.is_deleted.is_(False),
-                or_(Product.title.ilike(like_kw), Product.description.ilike(like_kw)),
-            )
-            total = (await s.execute(select(func.count(Product.id)).where(*conds))).scalar() or 0
-            prods = (
-                await s.execute(
-                    select(Product)
-                    .where(*conds)
-                    .order_by(Product.created_at.desc())
-                    .limit(_FB_CAROUSEL_LIMIT)
-                )
-            ).scalars().all()
-            st_ids = list({p.store_id for p in prods})
-            st_map = {}
-            if st_ids:
-                sts = (await s.execute(select(Store).where(Store.id.in_(st_ids)))).scalars().all()
-                st_map = {st.id: st for st in sts}
-        if total > 0:
-            await _fb_render_products_carousel(
-                psid, prods, st_map, 1, total, "FB_SEARCH_PG", ""
-            )
+        if await _fb_run_smart_search(psid, clean_txt):
             return
 
     await _fb_send_text(
         psid,
-        "👋 أهلاً بك في Market Bot! اختر أحد الخيارات أدناه للبدء:",
+        "👋 أهلاً بك في Market Bot! اختر أحد الخيارات أدناه للبدء أو اكتب اسم المنتج الذي تبحث عنه:",
         quick_replies=_fb_home_quick_replies(),
     )
 
@@ -15972,6 +16374,27 @@ async def _fb_reply_to_comment_public(
         return False
 
 
+_FB_LIVE_CODE_RE: Final[re.Pattern] = re.compile(
+    r"(?:^|[\s،,.\-!])(?:كود|احجز|حجز|اريد|بغيت|نحب|طلب|منتج|رقم|code|ref|reserve|prends|#)\s*[:#\-]?\s*(\d{1,6})\b",
+    re.IGNORECASE,
+)
+
+
+def _fb_extract_live_product_code(comment_text: str) -> Optional[int]:
+    """Extract a product ID from Facebook Live Selling reservation comments (e.g. 'كود 15', 'احجز 12', 'code 7', '#9')."""
+    norm = _fb_normalize_ar(comment_text)
+    if not norm:
+        return None
+    m = _FB_LIVE_CODE_RE.search(norm)
+    if not m:
+        return None
+    try:
+        pid = int(m.group(1))
+        return pid if pid > 0 else None
+    except Exception:
+        return None
+
+
 async def _handle_fb_feed_comment(
     bot: Optional[Bot],
     page_id: str,
@@ -15982,7 +16405,7 @@ async def _handle_fb_feed_comment(
     commenter_name: str = "",
     sandbox_psid: Optional[str] = None,
 ) -> dict[str, Any]:
-    """Process a new Facebook Page post comment and trigger Comment-to-DM + optional public reply."""
+    """Process a new Facebook Page post/live comment: Live Selling auto-reservation + Comment-to-DM + optional public reply."""
     comment_id = (comment_id or "").strip()[:140]
     post_id = (post_id or "").strip()[:115] or "*"
     message_text = (message_text or "").strip()[:500]
@@ -15999,6 +16422,10 @@ async def _handle_fb_feed_comment(
     matched_prod: Optional[Product] = None
     matched_store: Optional[Store] = None
     used_default_fallback = False
+    is_live_match = False
+
+    live_enabled = (await get_setting("fb_live_mode_enabled", "1")) != "0"
+    live_pid = _fb_extract_live_product_code(message_text) if live_enabled else None
 
     async with Session() as s:
         # Guard 2: Strict 1-reply-per-comment deduplication (Meta Private Reply rule)
@@ -16008,45 +16435,53 @@ async def _handle_fb_feed_comment(
         if exists is not None:
             return {"matched": False, "reason": "already_replied"}
 
-        all_rules = (
-            await s.execute(select(FbCommentRule).order_by(FbCommentRule.id.asc()))
-        ).scalars().all()
-        active_rules = [r for r in all_rules if r.is_active]
+        # Priority 0 (Idea 4): Facebook Live Selling instant product code match (e.g. "كود 15" / "احجز 15")
+        if live_pid:
+            cand_live = await s.get(Product, live_pid)
+            if cand_live and cand_live.status == "approved" and not cand_live.is_deleted and not cand_live.is_out_of_stock:
+                matched_prod = cand_live
+                is_live_match = True
 
-        # Priority 1: Exact post_id match
-        for r in active_rules:
-            if r.post_id != "*" and r.post_id == post_id and _fb_comment_matches_keywords(message_text, r.keywords):
-                matched_rule = r
-                break
+        if not is_live_match:
+            all_rules = (
+                await s.execute(select(FbCommentRule).order_by(FbCommentRule.id.asc()))
+            ).scalars().all()
+            active_rules = [r for r in all_rules if r.is_active]
 
-        # Priority 2: Global wildcard "*" rule
-        if matched_rule is None:
+            # Priority 1: Exact post_id match
             for r in active_rules:
-                if r.post_id == "*" and _fb_comment_matches_keywords(message_text, r.keywords):
+                if r.post_id != "*" and r.post_id == post_id and _fb_comment_matches_keywords(message_text, r.keywords):
                     matched_rule = r
                     break
 
-        # Smart out-of-the-box fallback if NO rules have been configured yet
-        if matched_rule is None and len(all_rules) == 0:
-            if _fb_comment_matches_keywords(message_text, _FB_DEFAULT_COMMENT_KEYWORDS):
-                used_default_fallback = True
-                matched_prod = (
-                    await s.execute(
-                        select(Product)
-                        .where(Product.status == "approved", Product.is_deleted.is_(False))
-                        .order_by(desc(Product.id))
-                        .limit(1)
-                    )
-                ).scalar_one_or_none()
-            else:
-                return {"matched": False, "reason": "no_keyword_match"}
-        elif matched_rule is None:
-            return {"matched": False, "reason": "no_rule_match"}
+            # Priority 2: Global wildcard "*" rule
+            if matched_rule is None:
+                for r in active_rules:
+                    if r.post_id == "*" and _fb_comment_matches_keywords(message_text, r.keywords):
+                        matched_rule = r
+                        break
 
-        if matched_rule and matched_rule.product_id:
-            cand_p = await s.get(Product, matched_rule.product_id)
-            if cand_p and cand_p.status == "approved" and not cand_p.is_deleted:
-                matched_prod = cand_p
+            # Smart out-of-the-box fallback if NO rules have been configured yet
+            if matched_rule is None and len(all_rules) == 0:
+                if _fb_comment_matches_keywords(message_text, _FB_DEFAULT_COMMENT_KEYWORDS):
+                    used_default_fallback = True
+                    matched_prod = (
+                        await s.execute(
+                            select(Product)
+                            .where(Product.status == "approved", Product.is_deleted.is_(False))
+                            .order_by(desc(Product.id))
+                            .limit(1)
+                        )
+                    ).scalar_one_or_none()
+                else:
+                    return {"matched": False, "reason": "no_keyword_match"}
+            elif matched_rule is None:
+                return {"matched": False, "reason": "no_rule_match"}
+
+            if matched_rule and matched_rule.product_id:
+                cand_p = await s.get(Product, matched_rule.product_id)
+                if cand_p and cand_p.status == "approved" and not cand_p.is_deleted:
+                    matched_prod = cand_p
 
         if matched_prod:
             matched_store = await s.get(Store, matched_prod.store_id)
@@ -16071,8 +16506,28 @@ async def _handle_fb_feed_comment(
 
     # Build rich Private Reply DM message
     greeting = f"مرحباً {commenter_name} 👋 شكراً لتعليقك!"
-    if matched_prod:
-        eff_p = effective_price(matched_prod)
+    if is_live_match and matched_prod:
+        eff_p = _current_price(matched_prod)
+        price_txt = f"{eff_p:g} {DEFAULT_CURRENCY}"
+        store_name = matched_store.name if matched_store else "متجر السوق"
+        dm_body = (
+            f"🔴🎥 حجز سريع من البث المباشر — أهلاً {commenter_name}!\n"
+            f"━━━━━━━━━━━━━━━\n"
+            f"🛍️ المنتج (#{matched_prod.id}): {matched_prod.title}\n"
+            f"💰 السعر: {price_txt}\n"
+            f"🏪 المتجر: {store_name}\n"
+            f"🚚 التوصيل إلى 58 ولاية والدفع عند الاستلام!\n"
+            f"━━━━━━━━━━━━━━━\n"
+            f"⚡ اضغط «🛒 تأكيد الحجز الآن» لإدخال هاتفك وولايتك قبل نفاد الكمية:"
+        )
+        qrs: list[tuple[str, str]] = [
+            ("🛒 تأكيد الحجز الآن", f"FB_ORDER_LIVE:{matched_prod.id}"),
+            ("🔍 التفاصيل والصور", f"FB_DETAIL:{matched_prod.id}"),
+            ("💬 اسأل البائع", f"FB_CHAT:{matched_prod.id}"),
+        ]
+        public_reply_text = f"✅ تم حجز المنتج #{matched_prod.id} لك! تفقد رسائل ماسنجر الآن لإتمام التوصيل 📩🔴"
+    elif matched_prod:
+        eff_p = _current_price(matched_prod)
         price_txt = f"{eff_p:g} {DEFAULT_CURRENCY}"
         store_name = matched_store.name if matched_store else "متجر السوق"
         custom_dm = (
@@ -16097,12 +16552,17 @@ async def _handle_fb_feed_comment(
                 "🚚 التوصيل متوفر إلى 58 ولاية والدفع عند الاستلام!\n\n"
                 "اضغط على أحد الأزرار بالأسفل للطلب الفوري أو الاستفسار 👇"
             )
-        qrs: list[tuple[str, str]] = [
+        qrs = [
             ("🛒 اطلب الآن", f"FB_ORDER:{matched_prod.id}"),
-            ("🔍 التفاصيل والصور", f"FB_PROD:{matched_prod.id}"),
+            ("🔍 التفاصيل والصور", f"FB_DETAIL:{matched_prod.id}"),
             ("💬 اسأل البائع", f"FB_CHAT:{matched_prod.id}"),
             ("🛍️ تصفح المزيد", "FB_BROWSE:1"),
         ]
+        public_reply_text = (
+            (matched_rule.public_reply or "").strip()
+            if matched_rule is not None
+            else _FB_DEFAULT_PUBLIC_REPLY
+        )
     else:
         custom_dm = (
             _fb_format_dm_template(matched_rule.dm_text, commenter_name)
@@ -16115,17 +16575,16 @@ async def _handle_fb_feed_comment(
             "يمكنك تصفح أحدث المنتجات أو البحث عن أي منتج والطلب مباشرة خلال ثوانٍ 👇"
         )
         qrs = _fb_home_quick_replies()
+        public_reply_text = (
+            (matched_rule.public_reply or "").strip()
+            if matched_rule is not None
+            else _FB_DEFAULT_PUBLIC_REPLY
+        )
 
     dm_payload: dict[str, Any] = {
         "text": _fb_clip(dm_body, 1950),
         "quick_replies": _fb_build_quick_replies(qrs),
     }
-
-    public_reply_text = (
-        (matched_rule.public_reply or "").strip()
-        if matched_rule is not None
-        else _FB_DEFAULT_PUBLIC_REPLY
-    )
 
     dm_ok = await _fb_send_private_reply(comment_id, dm_payload, sandbox_psid=sandbox_psid)
     pub_ok = False
@@ -16149,9 +16608,10 @@ async def _handle_fb_feed_comment(
         if matched_store and matched_store.owner_tg_id and matched_store.owner_tg_id > 0:
             notify_targets.add(matched_store.owner_tg_id)
         mode_tag = "🧪 (محاكاة تجريبية)" if sandbox_psid else "📘 (فيسبوك مباشر)"
-        prod_line = f"\n🛍️ <b>المنتج المرسل:</b> {esc(matched_prod.title)}" if matched_prod else ""
+        hdr_title = "🔴🎥 <b>حجز من بث فيسبوك المباشر</b>" if is_live_match else "💬 <b>رد تلقائي على تعليق فيسبوك</b>"
+        prod_line = f"\n🛍️ <b>المنتج المرسل:</b> #{matched_prod.id} — {esc(matched_prod.title)}" if matched_prod else ""
         alert_txt = (
-            f"💬 <b>رد تلقائي على تعليق فيسبوك</b> {mode_tag}\n"
+            f"{hdr_title} {mode_tag}\n"
             f"👤 <b>المعلّق:</b> {esc(commenter_name)}\n"
             f"📝 <b>التعليق:</b> «{esc(message_text[:180])}»"
             f"{prod_line}\n"
@@ -16164,6 +16624,7 @@ async def _handle_fb_feed_comment(
 
     return {
         "matched": True,
+        "live_mode": is_live_match,
         "rule_id": matched_rule.id if matched_rule else None,
         "fallback": used_default_fallback,
         "dm_sent": dm_ok,
@@ -16173,15 +16634,181 @@ async def _handle_fb_feed_comment(
     }
 
 
-# ─── Telegram Admin UI for Facebook Comment-to-DM Rules ───
+# ─── Idea 2: Meta Messenger Profile Sync (Persistent Menu + Ice Breakers + Get Started) ───
+
+async def _fb_sync_messenger_profile() -> tuple[bool, str]:
+    """Configure Get Started, Greeting, Ice Breakers, and Persistent Menu via Meta Messenger Profile API."""
+    if not FB_PAGE_ACCESS_TOKEN:
+        return (
+            False,
+            "⚠️ لم يتم ضبط <code>FB_PAGE_ACCESS_TOKEN</code> بعد (الوضع التجريبي مفعل حالياً).\n\n"
+            "📋 <b>الإعدادات الجاهزة للمزامنة فور ربط صفحة فيسبوك:</b>\n"
+            "• زر البداية (Get Started) ← القائمة الرئيسية\n"
+            "• 4 أسئلة بداية (Ice Breakers): تصفح المنتجات / البحث الذكي / سعر التوصيل / تتبع طلبي\n"
+            "• القائمة الثابتة (Persistent Menu): 🛍️ تصفح المنتجات • 🔎 بحث ذكي • 📦 طلباتي ومحادثاتي",
+        )
+
+    url = f"https://graph.facebook.com/{FB_GRAPH_VERSION}/me/messenger_profile"
+    headers = {
+        "Authorization": f"Bearer {FB_PAGE_ACCESS_TOKEN}",
+        "Content-Type": "application/json",
+    }
+    payload = {
+        "get_started": {"payload": "FB_HOME"},
+        "greeting": [
+            {
+                "locale": "default",
+                "text": "أهلاً بك {{user_first_name}} في Market Bot 🛍️ تصفح المنتجات بالصور واطلب خلال ثوانٍ مع التوصيل إلى 58 ولاية!",
+            }
+        ],
+        "ice_breakers": [
+            {"question": "🛍️ تصفح أحدث المنتجات بالصور", "payload": "FB_BROWSE:1"},
+            {"question": "🔎 أبحث عن منتج معين أو سعر محدد", "payload": "FB_SEARCH"},
+            {"question": "🚚 كم سعر التوصيل لولايتي؟", "payload": "FB_DELIVERY_INFO"},
+            {"question": "📦 تتبع حالة طلبي", "payload": "FB_ORDERS"},
+        ],
+        "persistent_menu": [
+            {
+                "locale": "default",
+                "composer_input_disabled": False,
+                "call_to_actions": [
+                    {"type": "postback", "title": "🛍️ تصفح المنتجات", "payload": "FB_BROWSE:1"},
+                    {"type": "postback", "title": "🔎 بحث ذكي", "payload": "FB_SEARCH"},
+                    {"type": "postback", "title": "📦 طلباتي ومحادثاتي", "payload": "FB_ORDERS"},
+                ],
+            }
+        ],
+    }
+    try:
+        async with ClientSession(timeout=ClientTimeout(total=15)) as client:
+            async with client.post(url, json=payload, headers=headers) as resp:
+                resp_txt = await resp.text()
+                if resp.status >= 400:
+                    logger.warning("Messenger Profile Sync HTTP %s: %s", resp.status, resp_txt[:300])
+                    return False, f"❌ رفضت Meta المزامنة (HTTP {resp.status}):\n<code>{esc(resp_txt[:220])}</code>"
+                return (
+                    True,
+                    "✅ <b>تمت مزامنة ملف صفحة فيسبوك بنجاح!</b>\n"
+                    "• زر <b>ابدأ</b> مفعّل\n"
+                    "• <b>4 أسئلة بداية (Ice Breakers)</b> مفعّلة\n"
+                    "• <b>القائمة الثابتة (Persistent Menu)</b> مفعّلة أسفل ماسنجر",
+                )
+    except Exception as exc:
+        logger.warning("Messenger Profile Sync error: %s", exc)
+        return False, f"⚠️ خطأ اتصال بـ Meta API: <code>{esc(str(exc)[:180])}</code>"
+
+
+# ─── Idea 3: Auto-Publish Approved Products to Facebook Page Feed + Auto Comment-to-DM Rule ───
+
+async def publish_product_to_facebook_page(
+    bot: Optional[Bot],
+    pid: int,
+    force: bool = False,
+) -> tuple[bool, str]:
+    """Publish an approved product to the linked Facebook Page Feed and auto-create a Comment-to-DM rule for its post."""
+    if not force:
+        auto_on = await get_setting("fb_auto_post_enabled", "0")
+        if auto_on != "1":
+            return False, "disabled"
+
+    async with Session() as s:
+        p = await s.get(Product, pid)
+        if not p or p.is_deleted or p.status != "approved":
+            return False, "المنتج غير موجود أو غير معتمد."
+        if p.fb_post_id and not force:
+            return False, "already_posted"
+        st = await s.get(Store, p.store_id)
+        store_name = st.name if st else "متجر السوق"
+        price_val = _current_price(p)
+        curr = p.currency or DEFAULT_CURRENCY
+        ptitle = p.title
+        pdesc = (p.description or "").strip()[:350]
+        has_photo = bool(p.photo_file_id)
+        owner_uid = st.owner_tg_id if st else (ADMIN_IDS[0] if ADMIN_IDS else 0)
+
+    caption = (
+        f"🔥 جديدنا الآن: {ptitle}\n"
+        f"💰 السعر: {price_val:g} {curr}\n"
+        f"🏪 المتجر: {store_name}\n"
+        f"🚚 التوصيل متوفر إلى 58 ولاية والدفع عند الاستلام (COD)!\n"
+        + (f"\n📝 {pdesc}\n" if pdesc else "")
+        + f"\n📩 علّق بـ «السعر» أو «أريد» أو «كود {pid}» ليصلك زر الطلب الفوري في الخاص! 👇"
+    )
+
+    if not FB_PAGE_ACCESS_TOKEN:
+        return (
+            False,
+            "⚠️ لم يتم ربط <code>FB_PAGE_ACCESS_TOKEN</code> بعد — عند إضافته في إعدادات الاستضافة سيُنشر هذا المنشور تلقائياً على صفحة فيسبوك:\n\n"
+            f"<pre>{esc(caption[:450])}</pre>",
+        )
+
+    headers = {
+        "Authorization": f"Bearer {FB_PAGE_ACCESS_TOKEN}",
+        "Content-Type": "application/json",
+    }
+    fb_post_id = ""
+    try:
+        async with ClientSession(timeout=ClientTimeout(total=20)) as client:
+            if has_photo and PUBLIC_BASE_URL:
+                img_url = f"{PUBLIC_BASE_URL}/media/product/{pid}"
+                photo_url = f"https://graph.facebook.com/{FB_GRAPH_VERSION}/me/photos"
+                async with client.post(photo_url, json={"url": img_url, "caption": caption}, headers=headers) as resp:
+                    if resp.status < 400:
+                        j = await resp.json()
+                        fb_post_id = str(j.get("post_id") or j.get("id") or "").strip()
+            if not fb_post_id:
+                feed_url = f"https://graph.facebook.com/{FB_GRAPH_VERSION}/me/feed"
+                async with client.post(feed_url, json={"message": caption}, headers=headers) as resp:
+                    if resp.status >= 400:
+                        err_txt = await resp.text()
+                        logger.warning("FB Auto-Post HTTP %s: %s", resp.status, err_txt[:250])
+                        return False, f"❌ فشل النشر على فيسبوك (HTTP {resp.status}): <code>{esc(err_txt[:180])}</code>"
+                    j = await resp.json()
+                    fb_post_id = str(j.get("id") or "").strip()
+    except Exception as exc:
+        logger.warning("FB Auto-Post error: %s", exc)
+        return False, f"⚠️ خطأ اتصال بفيسبوك: <code>{esc(str(exc)[:180])}</code>"
+
+    if not fb_post_id:
+        return False, "⚠️ لم يُرجع فيسبوك معرّف المنشور."
+
+    async with Session() as s:
+        p_row = await s.get(Product, pid)
+        if p_row:
+            p_row.fb_post_id = fb_post_id[:115]
+        existing_rule = (
+            await s.execute(select(FbCommentRule).where(FbCommentRule.post_id == fb_post_id[:115]))
+        ).scalar_one_or_none()
+        if not existing_rule:
+            s.add(FbCommentRule(
+                owner_tg_id=owner_uid,
+                store_id=p_row.store_id if p_row else None,
+                post_id=fb_post_id[:115],
+                keywords=_FB_DEFAULT_COMMENT_KEYWORDS,
+                product_id=pid,
+                dm_text="",
+                public_reply=_FB_DEFAULT_PUBLIC_REPLY,
+                is_active=True,
+            ))
+        await s.commit()
+
+    return True, f"✅ تم نشر المنتج <b>#{pid}</b> على صفحة فيسبوك (<code>{esc(fb_post_id)}</code>) وتم ربط قاعدة الرد التلقائي على تعليقاته تلقائياً!"
+
+
+# ─── Telegram Admin UI: Unified Facebook & Messenger Control Hub ───
 
 async def _render_admin_fb_rules_panel(target_msg, page: int = 1, edit: bool = False) -> None:
     page = max(1, page)
-    per_page = 6
+    per_page = 5
+    auto_post_on = (await get_setting("fb_auto_post_enabled", "0")) == "1"
+    live_mode_on = (await get_setting("fb_live_mode_enabled", "1")) != "0"
+
     async with Session() as s:
         total = int((await s.execute(select(func.count(FbCommentRule.id)))).scalar() or 0)
         total_triggers = int((await s.execute(select(func.coalesce(func.sum(FbCommentRule.triggers_count), 0)))).scalar() or 0)
         logs_cnt = int((await s.execute(select(func.count(FbCommentLog.id)))).scalar() or 0)
+        ad_leads_cnt = int((await s.execute(select(func.count(FbAdLead.id)))).scalar() or 0)
+        fb_cod_ok = int((await s.execute(select(func.count(Order.id)).where(Order.fb_cod_confirmed == "confirmed"))).scalar() or 0)
         rules = (
             await s.execute(
                 select(FbCommentRule)
@@ -16196,19 +16823,22 @@ async def _render_admin_fb_rules_panel(target_msg, page: int = 1, edit: bool = F
             prows = (await s.execute(select(Product).where(Product.id.in_(pids)))).scalars().all()
             prods_map = {p.id: p for p in prows}
 
+    mode_lbl = "🟢 مربوط بفيسبوك (Live)" if FB_PAGE_ACCESS_TOKEN else "🧪 وضع تجريبي (/sandbox)"
     lines = [
-        "💬 <b>إدارة الرد التلقائي على تعليقات فيسبوك (Comment-to-DM)</b>",
+        "📘 <b>مركز تحكم فيسبوك وماسنجر الشامل</b>",
         "━━━━━━━━━━━━━━━",
-        f"📋 <b>القواعد المضافة:</b> {total} | 🚀 <b>إجمالي الردود التلقائية:</b> {total_triggers} | 📜 <b>السجل:</b> {logs_cnt}",
+        f"📡 <b>الحالة:</b> {mode_lbl}",
+        f"💬 <b>قواعد التعليقات:</b> {total} ({total_triggers} رد) | 📜 <b>السجل:</b> {logs_cnt}",
+        f"🎯 <b>نقرات الإعلانات:</b> {ad_leads_cnt} | ✅ <b>طلبات مؤكدة (COD):</b> {fb_cod_ok}",
+        f"📣 <b>النشر التلقائي:</b> {'🟢 مفعّل' if auto_post_on else '⚪ متوقف'} | 🔴 <b>البيع بالبث المباشر:</b> {'🟢 مفعّل' if live_mode_on else '⚪ متوقف'}",
     ]
     if total == 0:
         lines.append(
-            "\n✨ <i>لا توجد قواعد مخصصة بعد — يعمل حالياً الوضع الذكي التلقائي على الكلمات الشائعة "
-            "(السعر، شحال، بكم، أريد، prix...) ويرسل أحدث منتج للمعلّق تلقائياً!</i>\n"
-            "اضغط <b>➕ إضافة قاعدة جديدة</b> لربط منشور محدد بمنتج ورسالة مخصصة."
+            "\n✨ <i>لا توجد قواعد تعليقات مخصصة بعد — الوضع الذكي الافتراضي يعمل تلقائياً، "
+            "ووضع البث المباشر يلتقط أي تعليق مثل «كود 1» أو «احجز 1».</i>"
         )
     else:
-        lines.append("\nاختر قاعدة لعرضها أو تفعيلها/حذفها:")
+        lines.append("\n📋 <b>قواعد الرد على التعليقات (اضغط للتعديل/الحذف):</b>")
 
     kb: list[list[InlineKeyboardButton]] = []
     for r in rules:
@@ -16232,8 +16862,26 @@ async def _render_admin_fb_rules_panel(target_msg, page: int = 1, edit: bool = F
         kb.append(nav)
 
     kb.append([
-        InlineKeyboardButton(text="➕ إضافة قاعدة جديدة", callback_data="admin:fb_rule_add"),
+        InlineKeyboardButton(text="➕ قاعدة تعليق جديدة", callback_data="admin:fb_rule_add"),
         InlineKeyboardButton(text=f"📜 سجل التعليقات ({logs_cnt})", callback_data="admin:fb_logs"),
+    ])
+    kb.append([
+        InlineKeyboardButton(text="🎯 إعلانات فيسبوك والروابط", callback_data="admin:fb_ads"),
+        InlineKeyboardButton(text="🧭 مزامنة القائمة و Ice Breakers", callback_data="admin:fb_sync_profile"),
+    ])
+    kb.append([
+        InlineKeyboardButton(
+            text=f"📣 النشر التلقائي: {'🟢 مفعّل' if auto_post_on else '⚪ متوقف'}",
+            callback_data="admin:fb_toggle_autopost",
+        ),
+        InlineKeyboardButton(text="📤 نشر منتج الآن", callback_data="admin:fb_post_list"),
+    ])
+    kb.append([
+        InlineKeyboardButton(
+            text=f"🔴 البث المباشر: {'🟢 مفعّل' if live_mode_on else '⚪ متوقف'}",
+            callback_data="admin:fb_toggle_live",
+        ),
+        InlineKeyboardButton(text="✅ إحصائيات COD", callback_data="admin:fb_cod_stats"),
     ])
     kb.append([InlineKeyboardButton(text="🔙 لوحة الإدارة", callback_data="admin:panel")])
     markup = InlineKeyboardMarkup(inline_keyboard=kb)
@@ -16243,6 +16891,186 @@ async def _render_admin_fb_rules_panel(target_msg, page: int = 1, edit: bool = F
             await target_msg.edit_text(txt, reply_markup=markup)
             return
     await target_msg.answer(txt, reply_markup=markup)
+
+
+@admin_router.callback_query(F.data == "admin:fb_sync_profile")
+async def cb_admin_fb_sync_profile(call: CallbackQuery):
+    if not is_admin(call.from_user.id):
+        return await call.answer("⛔", show_alert=True)
+    await call.answer("⏳ جاري مزامنة ملف الصفحة...")
+    _ok, report = await _fb_sync_messenger_profile()
+    kb = InlineKeyboardMarkup(inline_keyboard=[
+        [InlineKeyboardButton(text="🔄 إعادة المحاولة", callback_data="admin:fb_sync_profile")],
+        [InlineKeyboardButton(text="🔙 مركز فيسبوك", callback_data="admin:fb_rules:1")],
+    ])
+    with suppress(Exception):
+        await call.message.edit_text(report, reply_markup=kb)
+
+
+@admin_router.callback_query(F.data == "admin:fb_toggle_autopost")
+async def cb_admin_fb_toggle_autopost(call: CallbackQuery):
+    if not is_admin(call.from_user.id):
+        return await call.answer("⛔", show_alert=True)
+    cur = await get_setting("fb_auto_post_enabled", "0")
+    new_v = "0" if cur == "1" else "1"
+    await set_setting("fb_auto_post_enabled", new_v)
+    await call.answer("🟢 تم تفعيل النشر التلقائي على فيسبوك!" if new_v == "1" else "⚪ تم إيقاف النشر التلقائي")
+    await _render_admin_fb_rules_panel(call.message, page=1, edit=True)
+
+
+@admin_router.callback_query(F.data == "admin:fb_toggle_live")
+async def cb_admin_fb_toggle_live(call: CallbackQuery):
+    if not is_admin(call.from_user.id):
+        return await call.answer("⛔", show_alert=True)
+    cur = await get_setting("fb_live_mode_enabled", "1")
+    new_v = "0" if cur != "0" else "1"
+    await set_setting("fb_live_mode_enabled", new_v)
+    await call.answer("🔴 تم تفعيل التقاط طلبات البث المباشر!" if new_v == "1" else "⚪ تم إيقاف وضع البث المباشر")
+    await _render_admin_fb_rules_panel(call.message, page=1, edit=True)
+
+
+@admin_router.callback_query(F.data == "admin:fb_post_list")
+async def cb_admin_fb_post_list(call: CallbackQuery):
+    if not is_admin(call.from_user.id):
+        return await call.answer("⛔", show_alert=True)
+    async with Session() as s:
+        prods = (
+            await s.execute(
+                select(Product)
+                .where(Product.status == "approved", Product.is_deleted.is_(False))
+                .order_by(desc(Product.id))
+                .limit(8)
+            )
+        ).scalars().all()
+    kb: list[list[InlineKeyboardButton]] = []
+    for p in prods:
+        posted_ico = "✅" if p.fb_post_id else "📤"
+        kb.append([
+            InlineKeyboardButton(
+                text=f"{posted_ico} #{p.id} — {p.title[:26]} ({_current_price(p):g} {DEFAULT_CURRENCY})",
+                callback_data=f"admin:fb_post_now:{p.id}",
+            )
+        ])
+    kb.append([InlineKeyboardButton(text="🔙 مركز فيسبوك", callback_data="admin:fb_rules:1")])
+    await call.answer()
+    with suppress(Exception):
+        await call.message.edit_text(
+            "📤 <b>نشر منتج يدوياً على صفحة فيسبوك</b>\n"
+            "━━━━━━━━━━━━━━━\n"
+            "اختر منتجاً لنشره بالصورة والسعر على الصفحة + إنشاء قاعدة Comment-to-DM تلقائياً لمنشوره:",
+            reply_markup=InlineKeyboardMarkup(inline_keyboard=kb),
+        )
+
+
+@admin_router.callback_query(F.data.startswith("admin:fb_post_now:"))
+async def cb_admin_fb_post_now(call: CallbackQuery):
+    if not is_admin(call.from_user.id):
+        return await call.answer("⛔", show_alert=True)
+    try:
+        pid = int(call.data.split(":")[2])
+    except Exception:
+        return await call.answer("❌", show_alert=True)
+    await call.answer("⏳ جاري النشر على فيسبوك...")
+    _ok, report = await publish_product_to_facebook_page(call.bot, pid, force=True)
+    kb = InlineKeyboardMarkup(inline_keyboard=[
+        [InlineKeyboardButton(text="📤 نشر منتج آخر", callback_data="admin:fb_post_list")],
+        [InlineKeyboardButton(text="🔙 مركز فيسبوك", callback_data="admin:fb_rules:1")],
+    ])
+    with suppress(Exception):
+        await call.message.edit_text(report, reply_markup=kb)
+
+
+@admin_router.callback_query(F.data == "admin:fb_ads")
+async def cb_admin_fb_ads(call: CallbackQuery):
+    if not is_admin(call.from_user.id):
+        return await call.answer("⛔", show_alert=True)
+    page_handle = os.getenv("FB_PAGE_USERNAME", "").strip() or (await get_setting("fb_page_username", "")) or "YOUR_PAGE"
+    async with Session() as s:
+        leads_total = int((await s.execute(select(func.count(FbAdLead.id)))).scalar() or 0)
+        ad_orders = (
+            await s.execute(
+                select(Order).where(Order.fb_source_ref != "", Order.status != "cancelled").order_by(desc(Order.id)).limit(100)
+            )
+        ).scalars().all()
+        top_refs = (
+            await s.execute(
+                select(FbAdLead.ref_code, func.count(FbAdLead.id).label("cnt"))
+                .group_by(FbAdLead.ref_code)
+                .order_by(desc("cnt"))
+                .limit(5)
+            )
+        ).all()
+        recent_prods = (
+            await s.execute(
+                select(Product)
+                .where(Product.status == "approved", Product.is_deleted.is_(False))
+                .order_by(desc(Product.id))
+                .limit(4)
+            )
+        ).scalars().all()
+
+    ad_ord_cnt = len(ad_orders)
+    ad_rev = sum(float(o.price or 0.0) for o in ad_orders)
+    conv = (ad_ord_cnt / leads_total * 100.0) if leads_total > 0 else 0.0
+    lines = [
+        "🎯 <b>إعلانات فيسبوك المموّلة (Click-to-Messenger Ads)</b>",
+        "━━━━━━━━━━━━━━━",
+        f"👆 <b>إجمالي نقرات الإعلانات:</b> {leads_total}",
+        f"🛒 <b>الطلبات المنسوبة للإعلانات/البث:</b> {ad_ord_cnt} ({conv:.1f}% تحويل)",
+        f"💰 <b>قيمة المبيعات المنسوبة:</b> {ad_rev:g} {DEFAULT_CURRENCY}",
+    ]
+    if top_refs:
+        lines.append("\n🏆 <b>أقوى الحملات (ref):</b>")
+        for rcode, rcnt in top_refs:
+            lines.append(f"• <code>{esc(str(rcode))}</code> — {rcnt} نقرة")
+
+    lines.append("\n🔗 <b>روابط جاهزة لمدير إعلانات فيسبوك (انسخ والصق في زر الإعلان):</b>")
+    if recent_prods:
+        for p in recent_prods:
+            lines.append(
+                f"• <b>{esc(p.title[:28])}</b> (كود لايف: <code>كود {p.id}</code>)\n"
+                f"  <code>https://m.me/{esc(page_handle)}?ref=PROD_{p.id}</code>"
+            )
+    else:
+        lines.append("• أضف منتجاً معتمداً لتوليد روابط الإعلانات تلقائياً.")
+
+    lines.append("\n🧪 <i>يمكنك تجربة أي رابط إعلان في المحاكي بإضافة <code>?ref=PROD_1</code> لرابط <code>/sandbox</code>!</i>")
+    kb = InlineKeyboardMarkup(inline_keyboard=[
+        [InlineKeyboardButton(text="🔄 تحديث", callback_data="admin:fb_ads")],
+        [InlineKeyboardButton(text="🔙 مركز فيسبوك", callback_data="admin:fb_rules:1")],
+    ])
+    await call.answer()
+    with suppress(Exception):
+        await call.message.edit_text("\n".join(lines), reply_markup=kb)
+
+
+@admin_router.callback_query(F.data == "admin:fb_cod_stats")
+async def cb_admin_fb_cod_stats(call: CallbackQuery):
+    if not is_admin(call.from_user.id):
+        return await call.answer("⛔", show_alert=True)
+    async with Session() as s:
+        total_fb = int((await s.execute(select(func.count(Order.id)).where(Order.buyer_tg_id < 0))).scalar() or 0)
+        confirmed = int((await s.execute(select(func.count(Order.id)).where(Order.buyer_tg_id < 0, Order.fb_cod_confirmed == "confirmed"))).scalar() or 0)
+        pending_c = int((await s.execute(select(func.count(Order.id)).where(Order.buyer_tg_id < 0, Order.fb_cod_confirmed == "pending", Order.status == "pending"))).scalar() or 0)
+        cancelled_c = int((await s.execute(select(func.count(Order.id)).where(Order.buyer_tg_id < 0, Order.fb_cod_confirmed == "cancelled"))).scalar() or 0)
+    rate = (confirmed / total_fb * 100.0) if total_fb > 0 else 0.0
+    txt = (
+        "✅ <b>إحصائيات تأكيد الاستلام قبل الشحن (Anti-Retour COD)</b>\n"
+        "━━━━━━━━━━━━━━━\n"
+        f"📘 <b>إجمالي طلبات فيسبوك ماسنجر:</b> {total_fb}\n"
+        f"🟢 <b>مؤكدة من الزبون (جاهزة للشحن):</b> {confirmed} ({rate:.1f}%)\n"
+        f"⏳ <b>بانتظار تأكيد الزبون:</b> {pending_c}\n"
+        f"🛡️ <b>ملغاة قبل الشحن (تم توفير رسوم الروتور):</b> {cancelled_c}\n"
+        "━━━━━━━━━━━━━━━\n"
+        "💡 <i>كل طلب جديد يظهر فيه للبائع زر «📲 طلب تأكيد الزبون (COD)» لإرسال تذكير فوري بضغطة زر!</i>"
+    )
+    kb = InlineKeyboardMarkup(inline_keyboard=[
+        [InlineKeyboardButton(text="🔄 تحديث", callback_data="admin:fb_cod_stats")],
+        [InlineKeyboardButton(text="🔙 مركز فيسبوك", callback_data="admin:fb_rules:1")],
+    ])
+    await call.answer()
+    with suppress(Exception):
+        await call.message.edit_text(txt, reply_markup=kb)
 
 
 @admin_router.callback_query(F.data.startswith("admin:fb_rules:"))
@@ -16310,7 +17138,7 @@ async def cb_admin_fb_rule_view(call: CallbackQuery):
     st_lbl = "🟢 مفعّلة" if rule.is_active else "⏸️ متوقفة"
     post_lbl = "🌐 جميع منشورات الصفحة (*)" if rule.post_id == "*" else f"<code>{esc(rule.post_id)}</code>"
     kw_lbl = "⭐ أي تعليق (*)" if rule.keywords.strip() == "*" else esc(rule.keywords[:200])
-    prod_lbl = f"#{prod.id} — {esc(prod.title)} ({effective_price(prod):g} {DEFAULT_CURRENCY})" if prod else "بدون منتج محدد (رسالة عامة)"
+    prod_lbl = f"#{prod.id} — {esc(prod.title)} ({_current_price(prod):g} {DEFAULT_CURRENCY})" if prod else "بدون منتج محدد (رسالة عامة)"
     dm_lbl = esc(rule.dm_text[:280]) if rule.dm_text.strip() else "<i>رسالة تلقائية ذكية تتضمن تفاصيل المنتج وزر الطلب</i>"
     pub_lbl = esc(rule.public_reply[:200]) if rule.public_reply.strip() else "<i>معطّل (لا يوجد رد عام)</i>"
 
@@ -16448,7 +17276,7 @@ async def _fb_rw_ask_product(msg_obj, state: FSMContext) -> None:
     for p in recent_prods:
         kb.append([
             InlineKeyboardButton(
-                text=f"🛍️ #{p.id} — {p.title[:26]} ({effective_price(p):g} {DEFAULT_CURRENCY})",
+                text=f"🛍️ #{p.id} — {p.title[:26]} ({_current_price(p):g} {DEFAULT_CURRENCY})",
                 callback_data=f"fb_rw:prod:{p.id}",
             )
         ])
@@ -16629,7 +17457,7 @@ async def _web_fb_webhook_post(request: web.Request) -> web.Response:
     for entry in data.get("entry", []):
         page_id = str(entry.get("id") or "").strip()
 
-        # 1) Messenger DM & Postback events
+        # 1) Messenger DM, Postback & Click-to-Messenger Ad Referral events
         for event_item in entry.get("messaging", []):
             sender_id = str((event_item.get("sender") or {}).get("id") or "").strip()
             if not sender_id:
@@ -16639,11 +17467,22 @@ async def _web_fb_webhook_post(request: web.Request) -> web.Response:
                 continue
             text = msg_obj.get("text")
             qr_payload = (msg_obj.get("quick_reply") or {}).get("payload")
-            pb_payload = (event_item.get("postback") or {}).get("payload")
+            pb_obj = event_item.get("postback") or {}
+            pb_payload = pb_obj.get("payload")
+            ref_obj = event_item.get("referral") or pb_obj.get("referral") or {}
+            referral_ref = str(ref_obj.get("ref") or "").strip()
+            referral_ad_id = str(ref_obj.get("ad_id") or "").strip()
             chosen_payload = qr_payload or pb_payload
-            if text or chosen_payload:
+            if text or chosen_payload or referral_ref:
                 asyncio.create_task(
-                    _handle_messenger_event(_FB_BOT_REF, sender_id, text=text, payload=chosen_payload)
+                    _handle_messenger_event(
+                        _FB_BOT_REF,
+                        sender_id,
+                        text=text,
+                        payload=chosen_payload,
+                        referral_ref=referral_ref,
+                        referral_ad_id=referral_ad_id,
+                    )
                 )
 
         # 2) Facebook Page Feed events (Comment-to-DM Auto-Reply)
@@ -16739,9 +17578,9 @@ _SANDBOX_HTML: Final[str] = """<!DOCTYPE html>
     </div>
   </div>
   <div class="cmt-box" id="cmtBox">
-    <div class="cmt-ttl">📘 محاكاة تعليق على منشور فيسبوك (Comment-to-DM)</div>
+    <div class="cmt-ttl">📘 محاكاة تعليق منشور أو بث مباشر (مثال: شحال السعر؟ | أو: كود 1)</div>
     <form class="cmt-form" id="cmtForm">
-      <input class="cmt-txt" id="cmtInput" type="text" placeholder="مثال: شحال السعر؟ أو بكم التوصيل؟" autocomplete="off" />
+      <input class="cmt-txt" id="cmtInput" type="text" placeholder="شحال السعر؟ أو كود 1 (للبث المباشر)" autocomplete="off" />
       <input class="cmt-pid" id="cmtPostId" type="text" placeholder="Post ID (*)" value="*" autocomplete="off" />
       <button type="submit">تعليق</button>
     </form>
@@ -16932,7 +17771,19 @@ document.getElementById("resetBtn").addEventListener("click", async () => {
 });
 
 poll().then(() => {
-  if (lastCount === 0) sendAction("مرحباً", "FB_HOME");
+  if (lastCount === 0) {
+    const refParam = params.get("ref") || "";
+    if (refParam) {
+      const qs = key ? ("?key=" + encodeURIComponent(key)) : "";
+      fetch("/sandbox/send" + qs, {
+        method: "POST",
+        headers,
+        body: JSON.stringify({psid, text: "", payload: "FB_HOME", ref: refParam}),
+      }).then(() => poll());
+    } else {
+      sendAction("مرحباً", "FB_HOME");
+    }
+  }
 });
 setInterval(poll, 2000);
 </script>
@@ -16967,10 +17818,18 @@ async def _web_sandbox_send(request: web.Request) -> web.Response:
         psid = "sandbox_" + re.sub(r"[^a-zA-Z0-9_-]", "", psid)[:40]
     text = str(body.get("text") or "").strip()[:1500]
     payload = str(body.get("payload") or "").strip()[:500]
-    if not text and not payload:
+    ref_code = str(body.get("ref") or "").strip()[:100]
+    if not text and not payload and not ref_code:
         return web.Response(status=400, text="Empty input")
-    _sandbox_append(psid, "user", {"text": text or payload})
-    await _handle_messenger_event(_FB_BOT_REF, psid, text=text, payload=payload or None, sender_name="مشتري تجريبي")
+    _sandbox_append(psid, "user", {"text": (f"🎯 إعلان ({ref_code})" if ref_code else (text or payload))})
+    await _handle_messenger_event(
+        _FB_BOT_REF,
+        psid,
+        text=text,
+        payload=payload or None,
+        sender_name="مشتري تجريبي",
+        referral_ref=ref_code,
+    )
     return web.json_response({"ok": True})
 
 
