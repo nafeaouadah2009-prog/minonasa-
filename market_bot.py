@@ -153,7 +153,7 @@ BASE_DIR: Final[str] = os.path.dirname(os.path.abspath(__file__))
 os.makedirs(BASE_DIR, exist_ok=True)
 DB_PATH: Final[str] = os.path.join(BASE_DIR, "market_v10.db")
 
-BOT_TOKEN: Final[str] = "9279025943:AAH0UpNhdvpzhrJykauXq1FhgAbHax3OTiY"
+BOT_TOKEN: Final[str] = "9200180701:AAGnftjH8SJ_nNXmXgcfet0zuG_bLmXpV8I"
 if not BOT_TOKEN or ":" not in BOT_TOKEN:
     raise ValueError("BOT_TOKEN غير صالح أو فارغ.")
 
@@ -173,7 +173,7 @@ PUBLIC_BASE_URL: Final[str] = (
     or (f"https://{_RAILWAY_DOMAIN}" if _RAILWAY_DOMAIN else "")
 ).rstrip("/")
 WEB_HOST: Final[str] = os.getenv("WEB_HOST", "0.0.0.0").strip() or "0.0.0.0"
-WEB_PORT: Final[int] = int(os.getenv("PORT", os.getenv("WEB_PORT", "8080")))
+WEB_PORT: Final[int] = int(os.getenv("PORT", os.getenv("WEB_PORT", "25821")))
 SANDBOX_ACCESS_KEY: Final[str] = os.getenv("SANDBOX_ACCESS_KEY", "").strip()
 SANDBOX_ENABLED: Final[bool] = (
     os.getenv("SANDBOX_ENABLED", "").strip().lower() in ("1", "true", "yes")
