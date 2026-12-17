@@ -108,7 +108,7 @@ from aiogram.types import (
     ReplyKeyboardRemove,
     TelegramObject,
 )
-from aiohttp import ClientSession, ClientTimeout, FormData, web
+from aiohttp import ClientSession, ClientTimeout, FormData, TCPConnector, web
 from sqlalchemy import (
     BigInteger,
     Boolean,
@@ -1291,25 +1291,27 @@ TEXTS: dict[str, dict[str, str]] = {
         "share_menu": (
             "🔗✨ <b>مشاركة وتسويق متجرك</b>\n"
             "━━━━━━━━━━━━━━━\n"
-            "اختر الأسلوب الأنسب لجذب زبائن جدد:\n\n"
-            "✦ 1️⃣ <b>منشور جاهز:</b> بطاقة تسويقية أنيقة بالشعار وزر دخول مباشر.\n"
+            "اختر وسيلة المشاركة المناسبة لعرض متجرك بصورة احترافية:\n\n"
+            "✦ 1️⃣ <b>منشور جاهز:</b> بطاقة تسويقية رسمية بالشعار ورابط الدخول المباشر.\n"
             "✦ 2️⃣ <b>رمز QR:</b> صورة QR Code جاهزة للطباعة والمشاركة.\n"
-            "✦ 3️⃣ <b>تخصيص الرابط:</b> رابط مميز يحمل اسم متجرك.\n"
-            "✦ 4️⃣ <b>تخصيص نص المنشور:</b> اكتب رسالتك الترويجية الخاصة."
+            "✦ 3️⃣ <b>تخصيص الرابط:</b> رابط مميّز يحمل اسم متجرك.\n"
+            "✦ 4️⃣ <b>تخصيص النص:</b> صياغة رسالتك الترويجية الخاصة.\n"
+            "✦ 5️⃣ <b>مشاركة على فيسبوك:</b> نشر المتجر على صفحة فيسبوك مع دخول مباشر للمتجر بكامل تفاصيله في ماسنجر."
         ),
         "btn_share_post": "📝 منشور جاهز",
+        "btn_share_fb": "📘 مشاركة على فيسبوك",
         "btn_share_qr": "📸 رمز QR للمتجر",
         "btn_custom_slug": "🔗 تخصيص الرابط",
         "btn_custom_text": "✏️ تخصيص النص",
-        "qr_caption": "📸✨ <b>رمز QR لمتجر {name}</b>\n━━━━━━━━━━━━━━━\nامسح الكود بكاميرا هاتفك للدخول مباشرة وتصفّح المنتجات 🛍️",
+        "qr_caption": "📸✨ <b>رمز QR لمتجر {name}</b>\n━━━━━━━━━━━━━━━\nامسح الرمز بكاميرا هاتفك للدخول مباشرة وتصفّح المنتجات 🛍️",
         "inline_share_text": (
-            "🛍️✨ <b>مرحباً بك في متجر {name}!</b>\n"
+            "🛍️✨ <b>مرحباً بكم في متجر {name}</b>\n"
             "━━━━━━━━━━━━━━━\n"
             "{store_bio}\n\n"
             "✦ ⭐ <b>التقييم:</b> {rating}\n"
             "✦ 👥 <b>المتابعون:</b> {followers}\n"
             "━━━━━━━━━━━━━━━\n"
-            "👇 اضغط على الزر أدناه لتصفّح منتجاتنا مباشرة:"
+            "👇 يُرجى الضغط على الزر أدناه لتصفّح المنتجات مباشرة:"
         ),
         "inline_share_btn": "🛍️ دخول المتجر الآن",
         "enter_custom_slug": "🔗✨ أدخل <b>اسماً مخصصاً للرابط</b> (حروف إنجليزية وأرقام و _ فقط، ولا يكون أرقاماً فقط).\nمثال: <code>my_store_2026</code>",
@@ -1794,6 +1796,7 @@ TEXTS: dict[str, dict[str, str]] = {
         "store_created": "✅ Your store has been created! You're now a seller.",
         "share_menu": "🔗 <b>Share your store</b>\n\nChoose a sharing method:",
         "btn_share_post": "📝 Send ready post",
+        "btn_share_fb": "📘 Share on Facebook",
         "btn_share_qr": "📸 Generate store QR",
         "btn_custom_slug": "🔗 Customize store link",
         "btn_custom_text": "✏️ Customize post text",
@@ -2176,6 +2179,7 @@ TEXTS: dict[str, dict[str, str]] = {
         "store_created": "✅ Votre boutique a été créée ! Vous êtes maintenant vendeur.",
         "share_menu": "🔗 <b>Partager votre boutique</b>\n\nChoisissez une méthode de partage :",
         "btn_share_post": "📝 Envoyer une publication prête",
+        "btn_share_fb": "📘 Partager sur Facebook",
         "btn_share_qr": "📸 Générer le QR code",
         "btn_custom_slug": "🔗 Personnaliser le lien",
         "btn_custom_text": "✏️ Personnaliser le texte",
@@ -2962,7 +2966,7 @@ class MessengerUser(Base):
     fsm_data: Mapped[str] = mapped_column(Text, default="{}")
     last_ref: Mapped[str] = mapped_column(String(120), default="")
     linked_tg_id: Mapped[Optional[int]] = mapped_column(BigInteger, nullable=True, index=True)
-    ui_mode: Mapped[str] = mapped_column(String(20), default="standard")
+    ui_mode: Mapped[str] = mapped_column(String(20), default="auto")
     last_active_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
     created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
 
@@ -8969,6 +8973,7 @@ async def share_menu(cb: CallbackQuery):
         return await cb.answer("⛔ غير مصرح.", show_alert=True)
     lang = await get_lang(cb.from_user.id)
     kb = InlineKeyboardMarkup(inline_keyboard=[
+        [InlineKeyboardButton(text=t(lang, "btn_share_fb"), callback_data=f"st_share_fb:{sid}")],
         [InlineKeyboardButton(text=t(lang, "btn_share_post"), callback_data=f"st_share_post:{sid}")],
         [InlineKeyboardButton(text=t(lang, "btn_share_qr"), callback_data=f"st_share_qr:{sid}")],
         [InlineKeyboardButton(text=t(lang, "btn_custom_slug"), callback_data=f"st_set_slug:{sid}")],
@@ -8978,6 +8983,76 @@ async def share_menu(cb: CallbackQuery):
     with suppress(Exception):
         await cb.message.edit_text(t(lang, "share_menu"), reply_markup=kb)
     await cb.answer()
+
+
+@seller_router.callback_query(F.data.startswith("st_share_fb:"))
+async def share_fb_menu(cb: CallbackQuery):
+    sid = int(cb.data.split(":")[1])
+    if not await is_store_owner(cb.from_user.id, sid):
+        return await cb.answer("⛔ غير مصرح.", show_alert=True)
+    lang = await get_lang(cb.from_user.id)
+    page_handle = _fb_page_username()
+    async with Session() as s:
+        store = await s.get(Store, sid)
+        if not store:
+            return await cb.answer("❌ المتجر غير موجود.", show_alert=True)
+        rating = await get_store_rating(store.id, s)
+        fc = int((await s.execute(select(func.count(StoreFollower.id)).where(StoreFollower.store_id == store.id))).scalar() or 0)
+        pcnt = int((await s.execute(select(func.count(Product.id)).where(Product.store_id == store.id, Product.status == "approved", Product.is_deleted.is_(False)))).scalar() or 0)
+
+    badges_str = store_badges(store, "ar") or "متجر مسجّل"
+    tier_lbl = store_tier_label(store, "ar")
+    dc_obj = get_delivery_company(store.delivery_company or "")
+    dc_str = f"{dc_obj['emoji']} {dc_obj['name']}" if dc_obj else "توصيل وطني إلى 58 ولاية"
+    store_mme = f"https://m.me/{page_handle}?ref=STORE_{sid}" if page_handle else ""
+    bio_txt = (store.bio or "متجر معتمد يقدّم منتجات مختارة بجودة عالية.").strip()
+
+    preview_lines = [
+        f"📘 <b>مشاركة متجر «{esc(store.name)}» على فيسبوك</b>",
+        "━━━━━━━━━━━━━━━",
+        f"🏅 <b>الشارات والتوثيق:</b> {esc(badges_str)} ({esc(tier_lbl)})",
+        f"⭐ <b>التقييم:</b> {esc(str(rating))} | 👥 <b>المتابعون:</b> {fc} | 📦 <b>المنتجات:</b> {pcnt}",
+        f"🚚 <b>الشحن:</b> {esc(dc_str)}",
+        f"📝 <b>الوصف:</b> {esc(bio_txt[:220])}",
+        "━━━━━━━━━━━━━━━",
+        "📌 عند الضغط على منشور المتجر أو رابط الدخول في فيسبوك، يُفتح المتجر مباشرة داخل ماسنجر بكامل الشارات، الوصف، التقييم، وقائمة المنتجات.",
+    ]
+    if store_mme:
+        preview_lines.append(f"\n🔗 <b>رابط المتجر المباشر في ماسنجر:</b>\n<code>{esc(store_mme)}</code>")
+    else:
+        preview_lines.append("\nℹ️ <i>لتفعيل رابط m.me المباشر، يُرجى ضبط معرّف صفحة فيسبوك (FB_PAGE_USERNAME) من لوحة الإدارة.</i>")
+
+    rows: list[list[InlineKeyboardButton]] = [
+        [InlineKeyboardButton(text="🚀 نشر المتجر الآن على صفحة فيسبوك", callback_data=f"st_share_fb_pub:{sid}")],
+    ]
+    if store_mme:
+        rows.append([InlineKeyboardButton(text="📘 فتح صفحة المتجر في ماسنجر", url=store_mme)])
+    rows.append([InlineKeyboardButton(text=t(lang, "btn_back"), callback_data=f"st_share:{sid}")])
+    with suppress(Exception):
+        await cb.message.edit_text("\n".join(preview_lines), reply_markup=InlineKeyboardMarkup(inline_keyboard=rows))
+        await cb.answer()
+        return
+    await cb.message.answer("\n".join(preview_lines), reply_markup=InlineKeyboardMarkup(inline_keyboard=rows))
+    await cb.answer()
+
+
+@seller_router.callback_query(F.data.startswith("st_share_fb_pub:"))
+async def share_fb_publish_now(cb: CallbackQuery):
+    sid = int(cb.data.split(":")[1])
+    if not await is_store_owner(cb.from_user.id, sid):
+        return await cb.answer("⛔ غير مصرح.", show_alert=True)
+    await cb.answer("⏳ جارٍ نشر بطاقة المتجر على صفحة فيسبوك...")
+    _ok, report = await publish_store_to_facebook_page(cb.bot, sid)
+    page_handle = _fb_page_username()
+    rows: list[list[InlineKeyboardButton]] = []
+    if page_handle:
+        rows.append([InlineKeyboardButton(text="📘 فتح المتجر في ماسنجر", url=f"https://m.me/{page_handle}?ref=STORE_{sid}")])
+    rows.append([InlineKeyboardButton(text="🔄 إعادة المحاولة", callback_data=f"st_share_fb_pub:{sid}")])
+    rows.append([InlineKeyboardButton(text="🔙 رجوع لقائمة المشاركة", callback_data=f"st_share:{sid}")])
+    with suppress(Exception):
+        await cb.message.edit_text(report, reply_markup=InlineKeyboardMarkup(inline_keyboard=rows))
+        return
+    await cb.message.answer(report, reply_markup=InlineKeyboardMarkup(inline_keyboard=rows))
 
 
 @seller_router.callback_query(F.data.startswith("st_share_post:"))
@@ -15279,14 +15354,31 @@ async def admin_chat_resolve_cb(cb: CallbackQuery):
 # ════════════════════════════════════════════════════════════════════
 
 _FB_CAROUSEL_LIMIT: Final[int] = 10  # Meta Generic Template max cards
-_FB_LITE_PAGE_LIMIT: Final[int] = 5   # Facebook Lite compact per-page cards
+_FB_LITE_PAGE_LIMIT: Final[int] = 4   # Paired Photo + Button Card per page for Lite / fallback
 _SANDBOX_TIMELINE: dict[str, list[dict[str, Any]]] = {}
 _SANDBOX_MAX_ITEMS: Final[int] = 80
 _MEDIA_CACHE: dict[str, tuple[float, bytes, str]] = {}
 _MEDIA_CACHE_TTL: Final[int] = 600
-_MEDIA_CACHE_MAX: Final[int] = 128
+_MEDIA_CACHE_MAX: Final[int] = 160
 _FB_ATTACHMENT_CACHE: dict[str, str] = {}
 _FB_BOT_REF: Optional[Bot] = None
+_HTTP_SESSION: Optional[ClientSession] = None
+
+
+def _get_http_session() -> ClientSession:
+    """Reuse one keepalive aiohttp ClientSession to eliminate per-request TLS handshakes."""
+    global _HTTP_SESSION
+    if _HTTP_SESSION is None or _HTTP_SESSION.closed:
+        connector = TCPConnector(limit=64, ttl_dns_cache=300, keepalive_timeout=60)
+        _HTTP_SESSION = ClientSession(connector=connector, timeout=ClientTimeout(total=15))
+    return _HTTP_SESSION
+
+
+async def _close_http_session() -> None:
+    global _HTTP_SESSION
+    if _HTTP_SESSION is not None and not _HTTP_SESSION.closed:
+        await _HTTP_SESSION.close()
+    _HTTP_SESSION = None
 
 
 def _fb_clip(text: str, limit: int) -> str:
@@ -15303,6 +15395,15 @@ def _fb_product_image_url(product_id: int, idx: int = 1, relative_for_sandbox: b
     base = _fb_public_base_url()
     if base:
         return f"{base}/media/product/{product_id}{q}"
+    return ""
+
+
+def _fb_store_image_url(store_id: int, relative_for_sandbox: bool = False) -> str:
+    if relative_for_sandbox:
+        return f"/media/store/{store_id}"
+    base = _fb_public_base_url()
+    if base:
+        return f"{base}/media/store/{store_id}"
     return ""
 
 
@@ -15333,6 +15434,31 @@ def _fb_build_quick_replies(items: list[tuple[str, str]]) -> list[dict[str, Any]
     return out
 
 
+async def _download_tg_media_cached(cache_key: str, file_id: str) -> Optional[tuple[bytes, str]]:
+    if not file_id or _FB_BOT_REF is None:
+        return None
+    now = time.time()
+    cached = _MEDIA_CACHE.get(cache_key)
+    if cached and (now - cached[0]) < _MEDIA_CACHE_TTL:
+        return cached[1], cached[2]
+    try:
+        tg_file = await _FB_BOT_REF.get_file(file_id)
+        buf = io.BytesIO()
+        await _FB_BOT_REF.download_file(tg_file.file_path, destination=buf)
+        raw_bytes = buf.getvalue()
+        if not raw_bytes:
+            return None
+        ctype = "image/png" if (tg_file.file_path or "").lower().endswith(".png") else "image/jpeg"
+        if len(_MEDIA_CACHE) >= _MEDIA_CACHE_MAX:
+            oldest_key = min(_MEDIA_CACHE.keys(), key=lambda k: _MEDIA_CACHE[k][0])
+            _MEDIA_CACHE.pop(oldest_key, None)
+        _MEDIA_CACHE[cache_key] = (now, raw_bytes, ctype)
+        return raw_bytes, ctype
+    except Exception as exc:
+        logger.warning("Media download failed (%s): %s", cache_key, exc)
+        return None
+
+
 async def _get_product_photo_bytes(pid: int, idx: int = 1) -> Optional[tuple[bytes, str]]:
     """Fetch approved product photo bytes from Telegram (cached)."""
     idx = idx if idx in (1, 2, 3) else 1
@@ -15355,68 +15481,69 @@ async def _get_product_photo_bytes(pid: int, idx: int = 1) -> Optional[tuple[byt
         if not p:
             return None
         file_id = p.photo_file_id if idx == 1 else (p.photo_file_id_2 if idx == 2 else p.photo_file_id_3)
-        if not file_id:
-            return None
+    return await _download_tg_media_cached(cache_key, file_id or "")
 
-    if _FB_BOT_REF is None:
-        return None
 
+async def _get_store_logo_bytes(sid: int) -> Optional[tuple[bytes, str]]:
+    """Fetch store logo bytes from Telegram (cached)."""
+    cache_key = f"store:{sid}"
+    now = time.time()
+    cached = _MEDIA_CACHE.get(cache_key)
+    if cached and (now - cached[0]) < _MEDIA_CACHE_TTL:
+        return cached[1], cached[2]
+
+    async with Session() as s:
+        st = await s.get(Store, sid)
+        file_id = st.logo_file_id if st else ""
+    return await _download_tg_media_cached(cache_key, file_id or "")
+
+
+async def _fb_upload_media_attachment_id(
+    cache_key: str,
+    filename_stem: str,
+    img_data: Optional[tuple[bytes, str]],
+) -> str:
+    """Upload image bytes directly to Meta Attachment Upload API using pooled HTTP client."""
+    token = _fb_token()
+    if not token or not img_data:
+        return ""
+    cached_id = _FB_ATTACHMENT_CACHE.get(cache_key)
+    if cached_id:
+        return cached_id
+
+    raw_bytes, ctype = img_data
+    ext = "png" if ctype == "image/png" else "jpg"
+    url = f"https://graph.facebook.com/{FB_GRAPH_VERSION}/me/message_attachments"
+    form = FormData()
+    form.add_field("message", json.dumps({"attachment": {"type": "image", "payload": {"is_reusable": True}}}))
+    form.add_field("filedata", raw_bytes, filename=f"{filename_stem}.{ext}", content_type=ctype)
     try:
-        tg_file = await _FB_BOT_REF.get_file(file_id)
-        buf = io.BytesIO()
-        await _FB_BOT_REF.download_file(tg_file.file_path, destination=buf)
-        raw_bytes = buf.getvalue()
-        if not raw_bytes:
-            return None
-        ctype = "image/png" if (tg_file.file_path or "").lower().endswith(".png") else "image/jpeg"
-        if len(_MEDIA_CACHE) >= _MEDIA_CACHE_MAX:
-            oldest_key = min(_MEDIA_CACHE.keys(), key=lambda k: _MEDIA_CACHE[k][0])
-            _MEDIA_CACHE.pop(oldest_key, None)
-        _MEDIA_CACHE[cache_key] = (now, raw_bytes, ctype)
-        return raw_bytes, ctype
+        client = _get_http_session()
+        async with client.post(url, data=form, headers={"Authorization": f"Bearer {token}"}) as resp:
+            if resp.status >= 400:
+                err_txt = await resp.text()
+                logger.warning("FB Attachment Upload HTTP %s (%s): %s", resp.status, cache_key, err_txt[:220])
+                return ""
+            j = await resp.json()
+            att_id = str(j.get("attachment_id") or "").strip()
+            if att_id:
+                if len(_FB_ATTACHMENT_CACHE) > 350:
+                    _FB_ATTACHMENT_CACHE.clear()
+                _FB_ATTACHMENT_CACHE[cache_key] = att_id
+            return att_id
     except Exception as exc:
-        logger.warning("Product photo download failed for pid=%s idx=%s: %s", pid, idx, exc)
-        return None
+        logger.warning("FB Attachment Upload error (%s): %s", cache_key, exc)
+        return ""
 
 
 async def _fb_upload_product_attachment_id(pid: int, idx: int = 1) -> str:
-    """Upload product photo directly to Meta Attachment Upload API so images show without PUBLIC_BASE_URL."""
-    token = _fb_token()
-    if not token:
-        return ""
     idx = idx if idx in (1, 2, 3) else 1
     cache_key = f"{pid}:{idx}"
     cached_id = _FB_ATTACHMENT_CACHE.get(cache_key)
     if cached_id:
         return cached_id
-
     img_data = await _get_product_photo_bytes(pid, idx)
-    if not img_data:
-        return ""
-    raw_bytes, ctype = img_data
-    ext = "png" if ctype == "image/png" else "jpg"
-
-    url = f"https://graph.facebook.com/{FB_GRAPH_VERSION}/me/message_attachments"
-    form = FormData()
-    form.add_field("message", json.dumps({"attachment": {"type": "image", "payload": {"is_reusable": True}}}))
-    form.add_field("filedata", raw_bytes, filename=f"prod_{pid}_{idx}.{ext}", content_type=ctype)
-    try:
-        async with ClientSession(timeout=ClientTimeout(total=18)) as client:
-            async with client.post(url, data=form, headers={"Authorization": f"Bearer {token}"}) as resp:
-                if resp.status >= 400:
-                    err_txt = await resp.text()
-                    logger.warning("FB Attachment Upload HTTP %s (pid=%s): %s", resp.status, pid, err_txt[:220])
-                    return ""
-                j = await resp.json()
-                att_id = str(j.get("attachment_id") or "").strip()
-                if att_id:
-                    if len(_FB_ATTACHMENT_CACHE) > 300:
-                        _FB_ATTACHMENT_CACHE.clear()
-                    _FB_ATTACHMENT_CACHE[cache_key] = att_id
-                return att_id
-    except Exception as exc:
-        logger.warning("FB Attachment Upload error (pid=%s): %s", pid, exc)
-        return ""
+    return await _fb_upload_media_attachment_id(cache_key, f"prod_{pid}_{idx}", img_data)
 
 
 async def _fb_send_product_photo(psid: str, pid: int, idx: int = 1) -> bool:
@@ -15429,11 +15556,7 @@ async def _fb_send_product_photo(psid: str, pid: int, idx: int = 1) -> bool:
 
     att_id = await _fb_upload_product_attachment_id(pid, idx)
     if att_id:
-        ok = await _fb_send_raw(
-            psid,
-            {"attachment": {"type": "image", "payload": {"attachment_id": att_id}}},
-        )
-        if ok:
+        if await _fb_send_raw(psid, {"attachment": {"type": "image", "payload": {"attachment_id": att_id}}}):
             return True
 
     img_url = _fb_product_image_url(pid, idx=idx, relative_for_sandbox=False)
@@ -15443,6 +15566,41 @@ async def _fb_send_product_photo(psid: str, pid: int, idx: int = 1) -> bool:
             {"attachment": {"type": "image", "payload": {"url": img_url, "is_reusable": True}}},
         )
     return False
+
+
+async def _fb_send_store_logo(psid: str, sid: int, file_id: str) -> bool:
+    """Send a store logo photo cleanly to Messenger or Sandbox."""
+    if not file_id:
+        return False
+    if _fb_is_sandbox_psid(psid):
+        return await _fb_send_raw(
+            psid,
+            {"attachment": {"type": "image", "payload": {"url": f"/media/store/{sid}"}}},
+        )
+    cache_key = f"store:{sid}"
+    att_id = _FB_ATTACHMENT_CACHE.get(cache_key, "")
+    if not att_id:
+        img_data = await _download_tg_media_cached(cache_key, file_id)
+        att_id = await _fb_upload_media_attachment_id(cache_key, f"store_{sid}", img_data)
+    if att_id:
+        if await _fb_send_raw(psid, {"attachment": {"type": "image", "payload": {"attachment_id": att_id}}}):
+            return True
+    img_url = _fb_store_image_url(sid, relative_for_sandbox=False)
+    if img_url:
+        return await _fb_send_raw(
+            psid,
+            {"attachment": {"type": "image", "payload": {"url": img_url, "is_reusable": True}}},
+        )
+    return False
+
+
+async def _fb_prefetch_product_photos(psid: str, items: list[tuple[int, int]]) -> None:
+    """Parallel pre-warming of product attachments in live mode before ordered sending."""
+    if _fb_is_sandbox_psid(psid) or not _fb_token():
+        return
+    tasks = [_fb_upload_product_attachment_id(pid, idx) for pid, idx in items]
+    if tasks:
+        await asyncio.gather(*tasks, return_exceptions=True)
 
 
 async def _fb_send_raw(psid: str, message_obj: dict[str, Any]) -> bool:
@@ -15465,13 +15623,13 @@ async def _fb_send_raw(psid: str, message_obj: dict[str, Any]) -> bool:
         "Content-Type": "application/json",
     }
     try:
-        async with ClientSession(timeout=ClientTimeout(total=12)) as client:
-            async with client.post(url, json=body, headers=headers) as resp:
-                if resp.status >= 400:
-                    err_txt = await resp.text()
-                    logger.warning("Messenger Send API HTTP %s: %s", resp.status, err_txt[:250])
-                    return False
-                return True
+        client = _get_http_session()
+        async with client.post(url, json=body, headers=headers) as resp:
+            if resp.status >= 400:
+                err_txt = await resp.text()
+                logger.warning("Messenger Send API HTTP %s: %s", resp.status, err_txt[:250])
+                return False
+            return True
     except Exception as exc:
         logger.warning("Messenger Send API error: %s", exc)
         return False
@@ -15494,7 +15652,7 @@ async def _fb_send_buttons(
     buttons: list[dict[str, Any]],
     quick_replies: Optional[list[tuple[str, str]]] = None,
 ) -> bool:
-    """Send Meta Button Template (works cleanly on Full Messenger + web_url links, safe fallback on Lite)."""
+    """Send Meta Button Template (compatible across Messenger & Facebook Lite)."""
     clean_btns = buttons[:3]
     msg: dict[str, Any] = {
         "attachment": {
@@ -15527,13 +15685,14 @@ async def _fb_send_carousel(
                 "type": "template",
                 "payload": {
                     "template_type": "generic",
+                    "image_aspect_ratio": "square",
                     "elements": elements[:_FB_CAROUSEL_LIMIT],
                 },
             }
         },
     )
     if follow_text or quick_replies:
-        await _fb_send_text(psid, follow_text or "اختر إجراءً:", quick_replies=quick_replies)
+        await _fb_send_text(psid, follow_text or "يُرجى اختيار الإجراء المطلوب:", quick_replies=quick_replies)
     return ok
 
 
@@ -15549,12 +15708,18 @@ async def _fb_typing_on(psid: str) -> None:
         "Content-Type": "application/json",
     }
     with suppress(Exception):
-        async with ClientSession(timeout=ClientTimeout(total=5)) as client:
-            await client.post(
-                url,
-                json={"recipient": {"id": psid}, "sender_action": "typing_on"},
-                headers=headers,
-            )
+        client = _get_http_session()
+        await client.post(
+            url,
+            json={"recipient": {"id": psid}, "sender_action": "typing_on"},
+            headers=headers,
+        )
+
+
+def _fb_trigger_typing_bg(psid: str) -> None:
+    """Dispatch typing indicator without blocking database or response execution."""
+    if not _fb_is_sandbox_psid(psid) and _fb_token():
+        asyncio.create_task(_fb_typing_on(psid))
 
 
 async def _get_or_create_messenger_user(s, psid: str, default_name: str = "") -> MessengerUser:
@@ -15570,6 +15735,7 @@ async def _get_or_create_messenger_user(s, psid: str, default_name: str = "") ->
         psid=psid,
         bridge_uid=next_bridge,
         first_name=default_name[:100] if default_name else ("مشتري تجريبي" if psid.startswith("sandbox_") else ""),
+        ui_mode="auto",
         last_active_at=utcnow(),
     )
     s.add(mu)
@@ -15618,56 +15784,117 @@ def _match_algeria_wilaya(user_input: str) -> Optional[str]:
 
 
 def _fb_home_quick_replies(ui_mode: str = "standard") -> list[tuple[str, str]]:
-    mode_btn = ("✨ الوضع العادي", "FB_MODE_STD") if ui_mode == "lite" else ("📱 وضع لايت", "FB_MODE_LITE")
+    mode_btn = ("✨ الوضع القياسي", "FB_MODE_STD") if ui_mode == "lite" else ("📱 وضع لايت", "FB_MODE_LITE")
     return [
         ("🛍️ تصفح المنتجات", "FB_BROWSE:1"),
-        ("🏬 المتاجر", "FB_STORES:1"),
-        ("🔎 بحث عن منتج", "FB_SEARCH"),
-        ("📦 تتبع طلباتي", "FB_ORDERS"),
+        ("🏬 دليل المتاجر", "FB_STORES:1"),
+        ("🔎 بحث ذكي", "FB_SEARCH"),
+        ("📦 تتبع الطلبات", "FB_ORDERS"),
         ("💬 محادثاتي", "FB_CHATS"),
-        ("🏪 افتح متجرك", "FB_CREATE_STORE"),
+        ("🏪 إنشاء متجر", "FB_CREATE_STORE"),
         mode_btn,
     ]
 
 
-async def _fb_send_home_menu(psid: str, ui_mode: str = "standard") -> None:
-    """Send unified Messenger Home Menu working in both Full Messenger (buttons/chips) & Facebook Lite (numbered text)."""
+async def _fb_send_home_menu(psid: str, ui_mode: str = "auto") -> None:
+    """Send formal Messenger Home Menu adapting automatically between Full Messenger, Lite, and Auto hybrid mode."""
     bot_un = BOT_USERNAME or os.getenv("BOT_USERNAME", "").strip()
     store_btn = (
-        {"type": "web_url", "title": "🏪 افتح متجرك بتلجرام", "url": f"https://t.me/{bot_un}?start=become_seller"}
+        {"type": "web_url", "title": "🏪 إنشاء متجر عبر تيليجرام", "url": f"https://t.me/{bot_un}?start=become_seller"}
         if bot_un
-        else {"type": "postback", "title": "🏪 افتح متجرك بتلجرام", "payload": "FB_CREATE_STORE"}
+        else {"type": "postback", "title": "🏪 إنشاء متجر عبر تيليجرام", "payload": "FB_CREATE_STORE"}
     )
     if ui_mode != "lite":
         await _fb_send_buttons(
             psid,
-            "🛍️✨ أهلاً بك في Market Bot عبر فيسبوك ماسنجر!\n"
-            "اختر وجهتك من الأزرار أو اكتب رقم الخيار 👇",
+            "🛍️ أهلاً بكم في منصة Market Bot للتسوق الإلكتروني\n"
+            "يُرجى اختيار الخدمة المطلوبة من القائمة أدناه:",
             [
                 {"type": "postback", "title": "🛍️ تصفح المنتجات", "payload": "FB_BROWSE:1"},
-                {"type": "postback", "title": "🏬 تصفح المتاجر", "payload": "FB_STORES:1"},
+                {"type": "postback", "title": "🏬 استعراض المتاجر", "payload": "FB_STORES:1"},
                 store_btn,
             ],
         )
 
-    mode_line = (
-        "✨ أرسل «عادي» للعودة للوضع العادي بالبطاقات."
+    mode_badge = "📱 وضع فيسبوك لايت (تلقائي)" if ui_mode == "lite" else ("🔍 الوضع الذكي التلقائي" if ui_mode == "auto" else "✨ وضع ماسنجر الكامل")
+    mode_hint = (
+        "✨ للانتقال إلى العرض بالبطاقات، أرسل كلمة «الوضع القياسي»."
         if ui_mode == "lite"
-        else "📱 تستخدم فيسبوك لايت؟ أرسل «لايت» لتفعيل العرض السريع بالصور والأرقام!"
+        else "ℹ️ يتكيّف النظام تلقائياً مع تطبيق فيسبوك لايت أو ماسنجر؛ وللتبديل اليدوي أرسل «لايت»."
     )
     guide_text = (
-        "📋 القائمة السريعة (تعمل بالضغط أو بكتابة الرقم):\n"
+        f"📋 القائمة الرئيسية — {mode_badge}\n"
         "━━━━━━━━━━━━━━━\n"
-        "1️⃣ تصفح المنتجات بالصور\n"
-        "2️⃣ استعراض المتاجر\n"
-        "3️⃣ بحث ذكي (أو اكتب ما تبحث عنه مباشرة)\n"
-        "4️⃣ تتبع طلباتي\n"
-        "5️⃣ فتح متجر والربط مع تلجرام\n"
-        "6️⃣ محادثاتي مع البائعين\n"
+        "1️⃣ تصفح المنتجات المتوفرة\n"
+        "2️⃣ دليل المتاجر المعتمدة\n"
+        "3️⃣ البحث الذكي عن منتج أو سعر\n"
+        "4️⃣ متابعة الطلبات وحالة التوصيل\n"
+        "5️⃣ فتح متجر جديد والربط مع تيليجرام\n"
+        "6️⃣ المحادثات الفورية مع البائعين\n"
         "━━━━━━━━━━━━━━━\n"
-        f"{mode_line}"
+        "💡 يمكنكم النقر على الأزرار أو إرسال رقم الخيار مباشرة.\n"
+        f"{mode_hint}"
     )
     await _fb_send_text(psid, guide_text, quick_replies=_fb_home_quick_replies(ui_mode=ui_mode))
+
+
+async def _fb_send_store_profile(
+    psid: str,
+    st: Store,
+    rating: str,
+    followers_cnt: int,
+    prods_cnt: int,
+    ui_mode: str = "standard",
+) -> None:
+    """Render full official Store Profile Card inside Messenger (Logo + Badges + Tier + Rating + Followers + Bio)."""
+    if st.logo_file_id:
+        await _fb_send_store_logo(psid, st.id, st.logo_file_id)
+
+    badges_str = store_badges(st, "ar") or "متجر مسجّل"
+    tier_lbl = store_tier_label(st, "ar")
+    dc_obj = get_delivery_company(st.delivery_company or "")
+    dc_line = f"\n🚚 التوصيل المعتمد: {dc_obj['emoji']} {dc_obj['name']}" if dc_obj else "\n🚚 التوصيل: متوفر إلى جميع الولايات (58 ولاية)"
+    contact_parts = []
+    if st.contact_phone:
+        contact_parts.append(f"📞 {st.contact_phone}")
+    if st.contact_whatsapp:
+        contact_parts.append(f"📱 واتساب: {st.contact_whatsapp}")
+    contact_line = ("\n" + " | ".join(contact_parts)) if contact_parts else ""
+    bio_txt = (st.bio or "متجر إلكتروني معتمد يوفّر منتجات مختارة مع خدمة التوصيل السريع والدفع عند الاستلام.").strip()[:420]
+
+    bot_un = BOT_USERNAME or os.getenv("BOT_USERNAME", "").strip()
+    slug = st.custom_slug if st.custom_slug else str(st.id)
+    tg_store_url = f"https://t.me/{bot_un}?start=store_{slug}" if bot_un else ""
+
+    profile_txt = (
+        f"🏬 متجر {st.name}\n"
+        f"🏅 الشارات: {badges_str} | 🏷️ {tier_lbl}\n"
+        "━━━━━━━━━━━━━━━\n"
+        f"⭐ التقييم: {rating} | 👥 المتابعون: {followers_cnt}\n"
+        f"📦 المنتجات المعتمدة: {prods_cnt}{dc_line}{contact_line}\n"
+        "━━━━━━━━━━━━━━━\n"
+        f"📝 نبذة عن المتجر:\n{bio_txt}"
+    )
+
+    buttons: list[dict[str, Any]] = [
+        {"type": "postback", "title": "🛍️ عرض منتجات المتجر", "payload": f"FB_STORE_PRODS:{st.id}:1"},
+    ]
+    if tg_store_url:
+        buttons.append({"type": "web_url", "title": "🔗 زيارة المتجر في تيليجرام", "url": tg_store_url})
+    buttons.append({"type": "postback", "title": "🏠 القائمة الرئيسية", "payload": "FB_HOME"})
+
+    qrs: list[tuple[str, str]] = [
+        ("🛍️ منتجات المتجر", f"FB_STORE_PRODS:{st.id}:1"),
+        ("🏬 باقي المتاجر", "FB_STORES:1"),
+        ("🏠 القائمة الرئيسية", "FB_HOME"),
+    ]
+    await _fb_send_buttons(psid, profile_txt, buttons, quick_replies=qrs if ui_mode != "lite" else None)
+    if ui_mode == "lite":
+        await _fb_send_text(
+            psid,
+            f"📌 لتصفح منتجات «{st.name}» أرسل: «متجر {st.id}» | القائمة الرئيسية: «0».",
+            quick_replies=qrs,
+        )
 
 
 async def _fb_render_products_carousel(
@@ -15684,70 +15911,74 @@ async def _fb_render_products_carousel(
         await _fb_send_text(psid, empty_msg, quick_replies=_fb_home_quick_replies(ui_mode=ui_mode))
         return
 
-    per_page = _FB_LITE_PAGE_LIMIT if ui_mode == "lite" else _FB_CAROUSEL_LIMIT
+    use_rel = _fb_is_sandbox_psid(psid)
+    has_public_url = bool(_fb_public_base_url())
+    paired_mode = (ui_mode == "lite") or ((not use_rel) and (not has_public_url))
+    per_page = _FB_LITE_PAGE_LIMIT if paired_mode else _FB_CAROUSEL_LIMIT
     total_pages = max(1, math.ceil(total / per_page))
     qrs: list[tuple[str, str]] = []
     if page > 1:
-        qrs.append(("◀️ السابق", f"{prefix}:{page - 1}"))
+        qrs.append(("◀️ الصفحة السابقة", f"{prefix}:{page - 1}"))
     if page < total_pages:
-        qrs.append(("التالي ▶️", f"{prefix}:{page + 1}"))
+        qrs.append(("الصفحة التالية ▶️", f"{prefix}:{page + 1}"))
     qrs.extend([
-        ("🔎 بحث", "FB_SEARCH"),
-        ("🏪 افتح متجرك", "FB_CREATE_STORE"),
-        ("📦 طلباتي", "FB_ORDERS"),
+        ("🔎 بحث ذكي", "FB_SEARCH"),
+        ("🏬 المتاجر", "FB_STORES:1"),
+        ("🏪 إنشاء متجر", "FB_CREATE_STORE"),
         ("🏠 القائمة", "FB_HOME"),
     ])
 
     shown = products[:per_page]
-    if ui_mode == "lite":
-        await _fb_send_text(psid, f"📱 وضع فيسبوك لايت — صفحة {page}/{total_pages} (الإجمالي: {total} منتج):")
+    if paired_mode:
+        # Parallel pre-upload of images so paired delivery is fast and strictly paired 1-to-1
+        await _fb_prefetch_product_photos(psid, [(p.id, 1) for p in shown if p.photo_file_id])
+        mode_hdr = "📱 عرض فيسبوك لايت المنظّم" if ui_mode == "lite" else "🛍️ عرض المنتجات بالصور"
+        await _fb_send_text(psid, f"{mode_hdr} — صفحة {page} من {total_pages} (الإجمالي: {total} منتج):")
         for idx_num, p in enumerate(shown, start=1):
             st = stores_map.get(p.store_id)
-            st_name = st.name if st else "متجر"
+            st_name = st.name if st else "متجر معتمد"
+            st_badge = store_badges(st, "ar") if st else ""
             price_val = _current_price(p)
-            flash_tag = "🔥 عرض! " if (p.flash_sale_price and p.flash_sale_ends_at and p.flash_sale_ends_at > utcnow()) else ""
+            flash_tag = "🔥 عرض خاص — " if (p.flash_sale_price and p.flash_sale_ends_at and p.flash_sale_ends_at > utcnow()) else ""
             if p.photo_file_id:
                 await _fb_send_product_photo(psid, p.id, idx=1)
             card_txt = (
-                f"#{idx_num} — {flash_tag}{p.title}\n"
-                f"💰 السعر: {price_val:g} {p.currency} | 🏪 {st_name}\n"
-                f"📌 للطلب السريع اكتب: «اطلب {p.id}» | التفاصيل: «تفاصيل {p.id}»"
+                f"🏷️ [{idx_num}] {flash_tag}{p.title}\n"
+                f"💰 السعر: {price_val:g} {p.currency}\n"
+                f"🏬 المتجر: {st_name} {st_badge}".strip() + "\n"
+                f"📌 للطلب المباشر أرسل: «اطلب {p.id}» | للتفاصيل: «تفاصيل {p.id}»"
             )
             await _fb_send_buttons(
                 psid,
                 card_txt,
                 [
-                    {"type": "postback", "title": "🛒 اطلب الآن", "payload": f"FB_ORDER:{p.id}"},
+                    {"type": "postback", "title": "🛒 طلب المنتج", "payload": f"FB_ORDER:{p.id}"},
                     {"type": "postback", "title": "📄 التفاصيل والصور", "payload": f"FB_DETAIL:{p.id}"},
-                    {"type": "postback", "title": "💬 اسأل البائع", "payload": f"FB_CHAT:{p.id}"},
+                    {"type": "postback", "title": "💬 مراسلة البائع", "payload": f"FB_CHAT:{p.id}"},
                 ],
             )
-        nav_hint = ""
-        if page < total_pages:
-            nav_hint = f"\n➡️ لعرض الصفحة التالية أرسل: «التالي {prefix}:{page + 1}»"
+        nav_hint = f"\n➡️ لعرض الصفحة التالية أرسل: «التالي {prefix}:{page + 1}»" if page < total_pages else ""
         await _fb_send_text(
             psid,
-            f"✅ نهاية صفحة {page}/{total_pages}.{nav_hint}\n🏠 أرسل «القائمة» للرجوع.",
+            f"✅ نهاية الصفحة {page} من {total_pages}.{nav_hint}\n🏠 للعودة إلى القائمة الرئيسية أرسل: «القائمة».",
             quick_replies=qrs,
         )
         return
 
-    use_rel = _fb_is_sandbox_psid(psid)
-    has_public_url = bool(_fb_public_base_url())
     elements: list[dict[str, Any]] = []
     list_lines: list[str] = []
     for p in shown:
         st = stores_map.get(p.store_id)
-        st_name = st.name if st else "متجر"
+        st_name = st.name if st else "متجر معتمد"
         price_val = _current_price(p)
         flash_tag = "🔥 " if (p.flash_sale_price and p.flash_sale_ends_at and p.flash_sale_ends_at > utcnow()) else ""
         elem: dict[str, Any] = {
             "title": _fb_clip(f"{flash_tag}{p.title}", 80),
-            "subtitle": _fb_clip(f"💰 {price_val:g} {p.currency} | 🏪 {st_name}", 80),
+            "subtitle": _fb_clip(f"السعر: {price_val:g} {p.currency} | المتجر: {st_name}", 80),
             "buttons": [
-                {"type": "postback", "title": _fb_clip("🛒 اطلب الآن", 20), "payload": f"FB_ORDER:{p.id}"},
-                {"type": "postback", "title": _fb_clip("💬 اسأل البائع", 20), "payload": f"FB_CHAT:{p.id}"},
+                {"type": "postback", "title": _fb_clip("🛒 طلب المنتج", 20), "payload": f"FB_ORDER:{p.id}"},
                 {"type": "postback", "title": _fb_clip("📄 التفاصيل", 20), "payload": f"FB_DETAIL:{p.id}"},
+                {"type": "postback", "title": _fb_clip("💬 مراسلة البائع", 20), "payload": f"FB_CHAT:{p.id}"},
             ],
         }
         if p.photo_file_id:
@@ -15755,18 +15986,12 @@ async def _fb_render_products_carousel(
             if img_url:
                 elem["image_url"] = img_url
         elements.append(elem)
-        list_lines.append(f"• {p.title[:35]} — {price_val:g} {p.currency} (اطلب {p.id})")
-
-    # If live Messenger has no HTTPS PUBLIC_BASE_URL, attach direct Meta image messages for top products
-    if (not use_rel) and (not has_public_url):
-        for p in shown[:5]:
-            if p.photo_file_id:
-                await _fb_send_product_photo(psid, p.id, idx=1)
+        list_lines.append(f"• {p.title[:34]} — {price_val:g} {p.currency} (اطلب {p.id})")
 
     follow = (
-        f"🛍️ صفحة {page}/{total_pages} (الإجمالي: {total} منتج):\n"
+        f"🛍️ صفحة {page} من {total_pages} (إجمالي النتائج: {total} منتج):\n"
         + "\n".join(list_lines[:6])
-        + "\n💡 اكتب «اطلب الرقم» أو «لايت» لوضع فيسبوك لايت."
+        + "\n📌 للطلب السريع عبر النص أرسل: «اطلب رقم_المنتج»."
     )
     await _fb_send_carousel(
         psid,
@@ -16171,14 +16396,17 @@ async def _handle_messenger_event(
     sender_name: str = "",
     referral_ref: str = "",
     referral_ad_id: str = "",
+    has_quick_reply: bool = False,
+    has_postback: bool = False,
+    has_attachment: bool = False,
 ) -> None:
-    """Core unified Messenger buyer state machine & command router."""
-    await _fb_typing_on(psid)
+    """Core unified Messenger buyer state machine, UI auto-detector & command router."""
+    _fb_trigger_typing_bg(psid)
 
     async with Session() as s:
         mu = await _get_or_create_messenger_user(s, psid, default_name=sender_name)
         cur_state = mu.fsm_state or ""
-        ui_mode = mu.ui_mode or "standard"
+        ui_mode = (mu.ui_mode or "auto").strip().lower()
         linked_tg_id = mu.linked_tg_id
         try:
             cur_data = json.loads(mu.fsm_data or "{}")
@@ -16200,7 +16428,7 @@ async def _handle_messenger_event(
 
     async def _set_ui_mode(new_mode: str) -> None:
         nonlocal ui_mode
-        ui_mode = "lite" if new_mode == "lite" else "standard"
+        ui_mode = new_mode if new_mode in ("lite", "standard", "auto") else "standard"
         async with Session() as s:
             row = (await s.execute(select(MessengerUser).where(MessengerUser.psid == psid))).scalar_one_or_none()
             if row:
@@ -16212,25 +16440,44 @@ async def _handle_messenger_event(
     clean_txt = (text or "").strip()
     norm_txt = _fb_normalize_ar(clean_txt)
 
-    # ── Global Mode Toggles & Home/Cancel shortcuts (Essential for Facebook Lite) ──
+    # ── Global Mode Toggles & Automatic Client App Detection (Messenger vs Facebook Lite) ──
     if cmd == "FB_MODE_LITE" or norm_txt in ("لايت", "وضع لايت", "فيسبوك لايت", "lite", "fb lite"):
         await _set_ui_mode("lite")
         await _set_fsm("", {})
         await _fb_send_text(
             psid,
-            "📱✅ تم تفعيل «وضع فيسبوك لايت»!\n"
-            "ستظهر لك الآن الصور والأسعار وأزرار مباشرة وقوائم مرقّمة تعمل بسلاسة تامة في Facebook Lite.\n"
-            "✨ للرجوع للوضع العادي في أي وقت أرسل كلمة «عادي».",
+            "📱✅ تم تفعيل «وضع فيسبوك لايت» بنجاح.\n"
+            "ستُعرض لكم الصور مع بطاقات الأزرار والأوامر المرقّمة بشكل منسّق ومتوافق تماماً.\n"
+            "ℹ️ للعودة إلى الوضع القياسي في أي وقت، أرسل عبارة «الوضع القياسي».",
         )
         await _fb_send_home_menu(psid, ui_mode="lite")
         return
 
-    if cmd == "FB_MODE_STD" or norm_txt in ("عادي", "الوضع العادي", "standard"):
+    if cmd == "FB_MODE_STD" or norm_txt in ("عادي", "الوضع العادي", "الوضع القياسي", "قياسي", "standard"):
         await _set_ui_mode("standard")
         await _set_fsm("", {})
-        await _fb_send_text(psid, "✨✅ تم التبديل إلى الوضع العادي (بالبطاقات والاختصارات السريعة).")
+        await _fb_send_text(psid, "✨✅ تم التبديل إلى «وضع ماسنجر القياسي» بالبطاقات التفاعلية والاختصارات السريعة.")
         await _fb_send_home_menu(psid, ui_mode="standard")
         return
+
+    # Automatic platform adaptation from live interaction signals (activates when ui_mode is "auto")
+    if ui_mode == "auto":
+        if has_quick_reply or (has_postback and cmd and cmd != "FB_HOME"):
+            await _set_ui_mode("standard")
+        elif not cmd and not referral_ref and cur_state in ("", "search"):
+            is_lite_signal = (
+                has_attachment
+                or norm_txt in ("1", "2", "3", "4", "5", "6", "0")
+                or bool(re.match(r"^(?:اطلب|طلب|تفاصيل|عرض|اسال|اسأل|متجر|التالي|السابق)\s+", norm_txt))
+                or norm_txt in (
+                    "تصفح المنتجات", "دليل المتاجر", "المتاجر", "بحث ذكي", "بحث عن منتج",
+                    "تتبع الطلبات", "تتبع طلباتي", "محادثاتي", "انشاء متجر", "افتح متجرك",
+                )
+            )
+            if is_lite_signal:
+                await _set_ui_mode("lite")
+
+    eff_mode = "lite" if ui_mode == "lite" else "standard"
 
     # ── Idea 1 + Telegram Linking Referral Tracking (ref=TG_<uid> / PROD_<id> / STORE_<id>) ──
     clean_ref = (referral_ref or "").strip()[:100]
@@ -16262,9 +16509,9 @@ async def _handle_messenger_event(
                     )
             await _fb_send_text(
                 psid,
-                "🔗✅ تم ربط حساب فيسبوك ماسنجر بحسابك في تيليجرام بنجاح!\n"
-                "أصبحت طلباتك وإشعاراتك متزامنة الآن بين المنصتين.",
-                quick_replies=_fb_home_quick_replies(ui_mode=ui_mode),
+                "🔗✅ تم ربط حساب فيسبوك ماسنجر بحسابكم في تيليجرام بنجاح.\n"
+                "أصبحت طلباتكم وإشعاراتكم متزامنة الآن بين المنصتين.",
+                quick_replies=_fb_home_quick_replies(ui_mode=eff_mode),
             )
             return
 
@@ -16291,9 +16538,27 @@ async def _handle_messenger_event(
             st_obj = await s.get(Store, prod.store_id) if (prod and prod.status == "approved" and not prod.is_deleted) else None
             store_prods: list[Product] = []
             target_store: Optional[Store] = None
+            target_rating = "—"
+            target_followers = 0
+            target_prods_total = 0
             if ref_sid:
                 target_store = await s.get(Store, ref_sid)
                 if target_store:
+                    target_rating = await get_store_rating(target_store.id, s)
+                    target_followers = int((await s.execute(select(func.count(StoreFollower.id)).where(StoreFollower.store_id == target_store.id))).scalar() or 0)
+                    target_prods_total = int(
+                        (
+                            await s.execute(
+                                select(func.count(Product.id)).where(
+                                    Product.store_id == ref_sid,
+                                    Product.status == "approved",
+                                    Product.is_deleted.is_(False),
+                                    Product.is_out_of_stock.is_(False),
+                                )
+                            )
+                        ).scalar()
+                        or 0
+                    )
                     store_prods = (
                         await s.execute(
                             select(Product)
@@ -16315,29 +16580,49 @@ async def _handle_messenger_event(
                 await _fb_send_product_photo(psid, prod.id, idx=1)
             await _fb_send_text(
                 psid,
-                f"🎯✨ أهلاً بك! وصلت مباشرة من العرض الخاص لمنتج:\n🛍️ {prod.title}\n💰 السعر: {_current_price(prod):g} {prod.currency}\n🚚 التوصيل متوفر إلى 58 ولاية — اضغط «🛒 اطلب الآن» أو اكتب «اطلب {prod.id}»:",
+                f"🎯 أهلاً بكم! تم فتح بطاقة المنتج المطلوب مباشرة:\n"
+                f"🛍️ {prod.title}\n"
+                f"💰 السعر: {_current_price(prod):g} {prod.currency}\n"
+                f"🚚 التوصيل متوفر إلى جميع الولايات الـ 58 والدفع عند الاستلام.\n"
+                f"📌 يمكنكم الضغط على «🛒 طلب المنتج» أو إرسال: «اطلب {prod.id}».",
             )
-            await _fb_render_products_carousel(psid, [prod], st_map, 1, 1, "FB_BROWSE", "", ui_mode=ui_mode)
+            await _fb_render_products_carousel(psid, [prod], st_map, 1, 1, "FB_BROWSE", "", ui_mode=eff_mode)
             return
-        if target_store and store_prods:
-            await _fb_send_text(psid, f"🎯✨ أهلاً بك في متجر {target_store.name}! إليك أبرز منتجاتنا:")
-            await _fb_render_products_carousel(
-                psid, store_prods, {target_store.id: target_store}, 1, len(store_prods), "FB_BROWSE", "", ui_mode=ui_mode
+        if target_store:
+            await _fb_send_store_profile(
+                psid, target_store, target_rating, target_followers, target_prods_total, ui_mode=eff_mode
             )
+            if store_prods:
+                await _fb_render_products_carousel(
+                    psid,
+                    store_prods,
+                    {target_store.id: target_store},
+                    1,
+                    target_prods_total or len(store_prods),
+                    f"FB_STORE_PRODS:{target_store.id}",
+                    "",
+                    ui_mode=eff_mode,
+                )
+            else:
+                await _fb_send_text(
+                    psid,
+                    "📭 لا توجد منتجات منشورة في هذا المتجر حالياً.",
+                    quick_replies=_fb_home_quick_replies(ui_mode=eff_mode),
+                )
             return
 
     if cmd == "FB_DELIVERY_INFO":
         await _set_fsm("", {})
         await _fb_send_text(
             psid,
-            "🚚✨ معلومات التوصيل والدفع:\n"
+            "🚚 معلومات التوصيل والدفع\n"
             "━━━━━━━━━━━━━━━\n"
-            "✦ التوصيل متوفر إلى جميع ولايات الجزائر الـ 58.\n"
-            "✦ يمكنك اختيار التوصيل لباب المنزل 🏠 أو لمكتب شركة التوصيل 🏢 (Stop Desk).\n"
-            "✦ الدفع عند الاستلام (COD) بعد معاينة الطرد.\n"
+            "• التوصيل متوفر إلى جميع ولايات الجزائر الـ 58.\n"
+            "• يمكنكم اختيار التوصيل إلى باب المنزل أو إلى مكتب شركة التوصيل (Stop Desk).\n"
+            "• خدمة الدفع نقداً عند الاستلام (COD) بعد معاينة الطلب.\n"
             "━━━━━━━━━━━━━━━\n"
-            "💡 اكتب مثلاً «توصيل لوهران» أو «ساعات أقل من 4000» للبحث الذكي، أو تصفح المنتجات الآن:",
-            quick_replies=_fb_home_quick_replies(ui_mode=ui_mode),
+            "💡 للبحث السريع يمكنكم كتابة اسم المنتج أو السعر المطلوب مباشرة.",
+            quick_replies=_fb_home_quick_replies(ui_mode=eff_mode),
         )
         return
 
@@ -16348,10 +16633,10 @@ async def _handle_messenger_event(
             o = await s.get(Order, oid)
             linked_uids = await _get_linked_buyer_uids(s, bridge_uid)
             if not o or o.buyer_tg_id not in linked_uids:
-                await _fb_send_text(psid, "❌ الطلب غير موجود.", quick_replies=_fb_home_quick_replies(ui_mode=ui_mode))
+                await _fb_send_text(psid, "❌ الطلب المطلوب غير موجود.", quick_replies=_fb_home_quick_replies(ui_mode=eff_mode))
                 return
             if o.status == "cancelled":
-                await _fb_send_text(psid, "⚠️ هذا الطلب ملغى مسبقاً.", quick_replies=_fb_home_quick_replies(ui_mode=ui_mode))
+                await _fb_send_text(psid, "ℹ️ هذا الطلب ملغى مسبقاً.", quick_replies=_fb_home_quick_replies(ui_mode=eff_mode))
                 return
             o.fb_cod_confirmed = "confirmed"
             seller_uid = o.seller_tg_id
@@ -16363,18 +16648,18 @@ async def _handle_messenger_event(
             with suppress(Exception):
                 await bot.send_message(
                     seller_uid,
-                    f"🟢✅ <b>تأكيد استلام (COD) من زبون فيسبوك!</b>\n"
+                    f"🟢✅ <b>تأكيد استلام (COD) من زبون فيسبوك</b>\n"
                     f"📦 <b>الطلب:</b> #{oid} — {esc(ptitle)}\n"
                     f"👤 <b>الزبون:</b> {esc(bname)} (<code>{esc(bphone)}</code>)\n"
-                    f"🚚 <i>الزبون أكّد جديته واستعداده للاستلام — الطرد جاهز للشحن!</i>",
+                    f"🚚 <i>أكّد الزبون جاهزيته للاستلام — الطرد جاهز للشحن.</i>",
                 )
         await _fb_send_text(
             psid,
-            f"✅🎉 شكراً لك! تم تأكيد جدية طلبك #{oid} وإبلاغ البائع فوراً لتجهيز الطرد وشحنه إليك 🚚",
+            f"✅ تم تأكيد طلبكم رقم #{oid} بنجاح وإشعار البائع لتجهيز الشحنة 🚚.",
             quick_replies=[
-                ("📦 تتبع طلباتي", "FB_ORDERS"),
+                ("📦 تتبع الطلبات", "FB_ORDERS"),
                 ("💬 مراسلة البائع", f"FB_CHAT_ORD:{oid}"),
-                ("🛍️ تصفح المزيد", "FB_BROWSE:1"),
+                ("🛍️ تصفح المنتجات", "FB_BROWSE:1"),
             ],
         )
         return
@@ -16385,13 +16670,13 @@ async def _handle_messenger_event(
             o = await s.get(Order, oid)
             linked_uids = await _get_linked_buyer_uids(s, bridge_uid)
             if not o or o.buyer_tg_id not in linked_uids:
-                await _fb_send_text(psid, "❌ الطلب غير موجود.", quick_replies=_fb_home_quick_replies(ui_mode=ui_mode))
+                await _fb_send_text(psid, "❌ الطلب المطلوب غير موجود.", quick_replies=_fb_home_quick_replies(ui_mode=eff_mode))
                 return
             if o.status != "pending":
                 await _fb_send_text(
                     psid,
-                    f"ℹ️ لا يمكن إلغاء الطلب #{oid} لأن حالته الحالية: {o.status}. يمكنك مراسلة البائع.",
-                    quick_replies=[("💬 مراسلة البائع", f"FB_CHAT_ORD:{oid}"), ("🏠 القائمة", "FB_HOME")],
+                    f"ℹ️ تعذّر إلغاء الطلب #{oid} لأن حالته الحالية هي: {o.status}. يمكنكم مراسلة البائع مباشرة.",
+                    quick_replies=[("💬 مراسلة البائع", f"FB_CHAT_ORD:{oid}"), ("🏠 القائمة الرئيسية", "FB_HOME")],
                 )
                 return
             o.status = "cancelled"
@@ -16409,15 +16694,15 @@ async def _handle_messenger_event(
             with suppress(Exception):
                 await bot.send_message(
                     seller_uid,
-                    f"🔴❌ <b>ألغى زبون فيسبوك الطلب #{oid} قبل الشحن</b>\n"
+                    f"🔴❌ <b>تم إلغاء الطلب #{oid} من قبل زبون فيسبوك قبل الشحن</b>\n"
                     f"🛍️ <b>المنتج:</b> {esc(ptitle)}\n"
                     f"👤 <b>الزبون:</b> {esc(bname)}\n"
-                    f"🛡️ <i>تم تجنب شحن طرد راجع وإعادة الكمية للمخزون تلقائياً.</i>",
+                    f"🛡️ <i>تمت إعادة الكمية تلقائياً إلى المخزون.</i>",
                 )
         await _fb_send_text(
             psid,
-            f"🛑 تم إلغاء الطلب #{oid} بنجاح قبل الشحن. يمكنك تصفح منتجات أخرى في أي وقت!",
-            quick_replies=_fb_home_quick_replies(ui_mode=ui_mode),
+            f"🛑 تم إلغاء الطلب #{oid} بنجاح قبل الشحن. يمكنكم مواصلة التسوق في أي وقت.",
+            quick_replies=_fb_home_quick_replies(ui_mode=eff_mode),
         )
         return
 
@@ -16426,7 +16711,7 @@ async def _handle_messenger_event(
         "الغاء", "إلغاء", "القائمة", "القائمه", "رجوع", "مرحبا", "سلام", "السلام عليكم", "👍",
     ):
         await _set_fsm("", {})
-        await _fb_send_home_menu(psid, ui_mode=ui_mode)
+        await _fb_send_home_menu(psid, ui_mode=eff_mode)
         return
 
     # ── Natural text shortcuts (work identically in Standard Messenger & Facebook Lite) ──
@@ -16469,34 +16754,34 @@ async def _handle_messenger_event(
         if not bot_un:
             await _fb_send_text(
                 psid,
-                "⚠️ جارٍ تجهيز رابط بوت تيليجرام الآن — يرجى المحاولة بعد لحظات.",
-                quick_replies=_fb_home_quick_replies(ui_mode=ui_mode),
+                "⚠️ جارٍ تجهيز رابط بوت تيليجرام حالياً؛ يُرجى إعادة المحاولة بعد لحظات.",
+                quick_replies=_fb_home_quick_replies(ui_mode=eff_mode),
             )
             return
         create_url = f"https://t.me/{bot_un}?start=become_seller"
         link_url = f"https://t.me/{bot_un}?start=fb_link_{bridge_uid}"
-        sync_status = "🟢 حسابك مربوط مسبقاً بتيليجرام" if linked_tg_id else "🔗 اربط حسابك بضغطة واحدة لمزامنة الطلبات"
-        if ui_mode != "lite":
+        sync_status = "🟢 حسابكم مربوط مسبقاً بتيليجرام" if linked_tg_id else "🔗 اربطوا حسابكم لمزامنة الطلبات والإشعارات"
+        if eff_mode != "lite":
             await _fb_send_buttons(
                 psid,
-                f"🚀🏪 افتح متجرك الاحترافي مجاناً وادِر مبيعاتك من مكان واحد!\n"
+                f"🏪 إنشاء متجر إلكتروني احترافي عبر تيليجرام\n"
                 f"{sync_status}\n"
-                f"اضغط الزر بالأسفل للانتقال مباشرة إلى بوت تيليجرام 👇",
+                f"يُرجى الضغط على أحد الأزرار أدناه للانتقال المباشر إلى تيليجرام:",
                 [
-                    {"type": "web_url", "title": "🚀 افتح متجرك بتلجرام", "url": create_url},
-                    {"type": "web_url", "title": "🔗 ربط حسابي بتلجرام", "url": link_url},
+                    {"type": "web_url", "title": "🚀 إنشاء متجر في تيليجرام", "url": create_url},
+                    {"type": "web_url", "title": "🔗 ربط حسابي بتيليجرام", "url": link_url},
                     {"type": "postback", "title": "🏠 القائمة الرئيسية", "payload": "FB_HOME"},
                 ],
             )
         await _fb_send_text(
             psid,
-            "🏪✨ إنشاء متجر والربط مع تيليجرام:\n"
+            "🏪 بوابة البائعين والربط مع تيليجرام\n"
             "━━━━━━━━━━━━━━━\n"
-            f"1️⃣ لفتح متجرك مباشرة على تيليجرام:\n{create_url}\n\n"
-            f"2️⃣ لربط حسابك في فيسبوك بتيليجرام ({sync_status}):\n{link_url}\n"
+            f"1️⃣ لفتح متجركم الرسمي مجاناً عبر تيليجرام:\n{create_url}\n\n"
+            f"2️⃣ لربط حساب ماسنجر بحساب تيليجرام ({sync_status}):\n{link_url}\n"
             "━━━━━━━━━━━━━━━\n"
-            "💡 بمجرد إنشاء متجرك في تيليجرام يمكنك نشر منتجاتك على صفحة فيسبوك وتلقّي طلبات ماسنجر فوراً!",
-            quick_replies=_fb_home_quick_replies(ui_mode=ui_mode),
+            "ℹ️ بعد إنشاء المتجر، يمكنكم مشاركة بطاقة المتجر ومنتجاته مباشرة على صفحة فيسبوك.",
+            quick_replies=_fb_home_quick_replies(ui_mode=eff_mode),
         )
         return
 
@@ -16504,19 +16789,19 @@ async def _handle_messenger_event(
         await _set_fsm("", {})
         page = int(cmd.split(":")[1]) if cmd.split(":")[1].isdigit() else 1
         page = max(1, page)
-        per_p = _FB_LITE_PAGE_LIMIT if ui_mode == "lite" else 8
+        per_p = _FB_LITE_PAGE_LIMIT if eff_mode == "lite" else 8
         async with Session() as s:
-            total = int((await s.execute(select(func.count(Store.id)).where(Store.is_active.is_(True)))).scalar() or 0)
+            total = int((await s.execute(select(func.count(Store.id)))).scalar() or 0)
             stores = (
                 await s.execute(
                     select(Store)
-                    .where(Store.is_active.is_(True))
-                    .order_by(desc(Store.id))
+                    .order_by(desc(Store.verified), desc(Store.id))
                     .limit(per_p)
                     .offset((page - 1) * per_p)
                 )
             ).scalars().all()
             prod_counts: dict[int, int] = {}
+            followers_counts: dict[int, int] = {}
             if stores:
                 sids = [st.id for st in stores]
                 cnt_rows = (
@@ -16531,8 +16816,16 @@ async def _handle_messenger_event(
                     )
                 ).all()
                 prod_counts = {int(r[0]): int(r[1]) for r in cnt_rows}
+                fol_rows = (
+                    await s.execute(
+                        select(StoreFollower.store_id, func.count(StoreFollower.id))
+                        .where(StoreFollower.store_id.in_(sids))
+                        .group_by(StoreFollower.store_id)
+                    )
+                ).all()
+                followers_counts = {int(r[0]): int(r[1]) for r in fol_rows}
         if not stores:
-            await _fb_send_text(psid, "📭 لا توجد متاجر مفعّلة حالياً.", quick_replies=_fb_home_quick_replies(ui_mode=ui_mode))
+            await _fb_send_text(psid, "📭 لا توجد متاجر مسجّلة حالياً.", quick_replies=_fb_home_quick_replies(ui_mode=eff_mode))
             return
         total_pages = max(1, math.ceil(total / per_p))
         qrs: list[tuple[str, str]] = []
@@ -16541,35 +16834,77 @@ async def _handle_messenger_event(
         if page < total_pages:
             qrs.append(("التالي ▶️", f"FB_STORES:{page + 1}"))
         for st in stores[:4]:
-            qrs.append((_fb_clip(f"🏬 {st.name}", 20), f"FB_STORE_PRODS:{st.id}:1"))
-        qrs.extend([("🏪 افتح متجرك", "FB_CREATE_STORE"), ("🏠 القائمة", "FB_HOME")])
+            qrs.append((_fb_clip(f"🏬 {st.name}", 20), f"FB_STORE_VIEW:{st.id}"))
+        qrs.extend([("🏪 إنشاء متجر", "FB_CREATE_STORE"), ("🏠 القائمة", "FB_HOME")])
 
-        if ui_mode == "lite":
-            lines = [f"🏬 المتاجر المتاحة (صفحة {page}/{total_pages}):", "━━━━━━━━━━━━━━━"]
+        if eff_mode == "lite":
+            lines = [f"🏬 دليل المتاجر المعتمدة (صفحة {page} من {total_pages}):", "━━━━━━━━━━━━━━━"]
             for st in stores:
                 pcnt = prod_counts.get(st.id, 0)
-                lines.append(f"🏪 {st.name} (#{st.id}) — {pcnt} منتج\n   📌 لعرض منتجاته أرسل: «متجر {st.id}»")
+                fcnt = followers_counts.get(st.id, 0)
+                bdg = store_badges(st, "ar")
+                badge_suffix = f" {bdg}" if bdg else ""
+                lines.append(
+                    f"🏪 {st.name}{badge_suffix} (#{st.id})\n"
+                    f"   📦 {pcnt} منتج | 👥 {fcnt} متابع | أرسل: «متجر {st.id}»"
+                )
             await _fb_send_text(psid, "\n".join(lines), quick_replies=qrs)
             return
 
+        use_rel = _fb_is_sandbox_psid(psid)
         elements = []
         txt_lines = []
         for st in stores:
             pcnt = prod_counts.get(st.id, 0)
-            elements.append({
-                "title": _fb_clip(f"🏪 {st.name}", 80),
-                "subtitle": _fb_clip(f"📦 {pcnt} منتج متوفر | {(st.description or 'متجر معتمد')[:50]}", 80),
+            fcnt = followers_counts.get(st.id, 0)
+            bdg = store_badges(st, "ar")
+            bio_snip = (st.bio or "متجر إلكتروني معتمد").strip()[:45]
+            elem: dict[str, Any] = {
+                "title": _fb_clip(f"🏬 {st.name} {bdg}".strip(), 80),
+                "subtitle": _fb_clip(f"📦 {pcnt} منتج | 👥 {fcnt} متابع • {bio_snip}", 80),
                 "buttons": [
+                    {"type": "postback", "title": "🪪 تفاصيل المتجر", "payload": f"FB_STORE_VIEW:{st.id}"},
                     {"type": "postback", "title": "🛍️ تصفح المنتجات", "payload": f"FB_STORE_PRODS:{st.id}:1"},
                 ],
-            })
-            txt_lines.append(f"• {st.name} — {pcnt} منتج (اكتب: متجر {st.id})")
+            }
+            if st.logo_file_id:
+                s_img = _fb_store_image_url(st.id, relative_for_sandbox=use_rel)
+                if s_img:
+                    elem["image_url"] = s_img
+            elements.append(elem)
+            txt_lines.append(f"• {st.name} ({pcnt} منتج) — أرسل: «متجر {st.id}»")
         await _fb_send_carousel(
             psid,
             elements,
-            follow_text=f"🏬 المتاجر (صفحة {page}/{total_pages}):\n" + "\n".join(txt_lines),
+            follow_text=f"🏬 دليل المتاجر (صفحة {page} من {total_pages}):\n" + "\n".join(txt_lines),
             quick_replies=qrs,
         )
+        return
+
+    if cmd.startswith("FB_STORE_VIEW:"):
+        await _set_fsm("", {})
+        sid = int(cmd.split(":")[1]) if cmd.split(":")[1].isdigit() else 0
+        async with Session() as s:
+            st = await s.get(Store, sid)
+            if not st:
+                await _fb_send_text(psid, "❌ المتجر المطلوب غير موجود.", quick_replies=_fb_home_quick_replies(ui_mode=eff_mode))
+                return
+            rating = await get_store_rating(st.id, s)
+            fcnt = int((await s.execute(select(func.count(StoreFollower.id)).where(StoreFollower.store_id == st.id))).scalar() or 0)
+            pcnt = int(
+                (
+                    await s.execute(
+                        select(func.count(Product.id)).where(
+                            Product.store_id == st.id,
+                            Product.status == "approved",
+                            Product.is_deleted.is_(False),
+                            Product.is_out_of_stock.is_(False),
+                        )
+                    )
+                ).scalar()
+                or 0
+            )
+        await _fb_send_store_profile(psid, st, rating, fcnt, pcnt, ui_mode=eff_mode)
         return
 
     if cmd.startswith("FB_STORE_PRODS:"):
@@ -16577,12 +16912,14 @@ async def _handle_messenger_event(
         parts = cmd.split(":")
         sid = int(parts[1]) if len(parts) > 1 and parts[1].isdigit() else 0
         page = max(1, int(parts[2]) if len(parts) > 2 and parts[2].isdigit() else 1)
-        per_p = _FB_LITE_PAGE_LIMIT if ui_mode == "lite" else _FB_CAROUSEL_LIMIT
+        per_p = _FB_LITE_PAGE_LIMIT if eff_mode == "lite" else _FB_CAROUSEL_LIMIT
         async with Session() as s:
             st = await s.get(Store, sid)
-            if not st or not st.is_active:
-                await _fb_send_text(psid, "❌ المتجر غير متاح حالياً.", quick_replies=_fb_home_quick_replies(ui_mode=ui_mode))
+            if not st:
+                await _fb_send_text(psid, "❌ المتجر المطلوب غير متاح حالياً.", quick_replies=_fb_home_quick_replies(ui_mode=eff_mode))
                 return
+            rating = await get_store_rating(st.id, s) if page == 1 else "—"
+            fcnt = int((await s.execute(select(func.count(StoreFollower.id)).where(StoreFollower.store_id == st.id))).scalar() or 0) if page == 1 else 0
             conds = (
                 Product.store_id == sid,
                 Product.status == "approved",
@@ -16599,9 +16936,10 @@ async def _handle_messenger_event(
                     .offset((page - 1) * per_p)
                 )
             ).scalars().all()
-        await _fb_send_text(psid, f"🏪 منتجات متجر: {st.name}")
+        if page == 1:
+            await _fb_send_store_profile(psid, st, rating, fcnt, total, ui_mode=eff_mode)
         await _fb_render_products_carousel(
-            psid, prods, {st.id: st}, page, total, f"FB_STORE_PRODS:{sid}", "📭 لا توجد منتجات متوفرة في هذا المتجر حالياً.", ui_mode=ui_mode
+            psid, prods, {st.id: st}, page, total, f"FB_STORE_PRODS:{sid}", "📭 لا توجد منتجات متوفرة في هذا المتجر حالياً.", ui_mode=eff_mode
         )
         return
 
@@ -16609,7 +16947,7 @@ async def _handle_messenger_event(
         await _set_fsm("", {})
         page = int(cmd.split(":")[1]) if cmd.split(":")[1].isdigit() else 1
         page = max(1, page)
-        per_p = _FB_LITE_PAGE_LIMIT if ui_mode == "lite" else _FB_CAROUSEL_LIMIT
+        per_p = _FB_LITE_PAGE_LIMIT if eff_mode == "lite" else _FB_CAROUSEL_LIMIT
         async with Session() as s:
             base_where = (
                 Product.status == "approved",
@@ -16632,7 +16970,7 @@ async def _handle_messenger_event(
                 sts = (await s.execute(select(Store).where(Store.id.in_(st_ids)))).scalars().all()
                 st_map = {st.id: st for st in sts}
         await _fb_render_products_carousel(
-            psid, prods, st_map, page, total, "FB_BROWSE", "📭 لا توجد منتجات متوفرة حالياً.", ui_mode=ui_mode
+            psid, prods, st_map, page, total, "FB_BROWSE", "📭 لا توجد منتجات متوفرة حالياً.", ui_mode=eff_mode
         )
         return
 
@@ -16641,57 +16979,58 @@ async def _handle_messenger_event(
         async with Session() as s:
             p = await s.get(Product, pid)
             if not p or p.is_deleted or p.status != "approved":
-                await _fb_send_text(psid, "❌ هذا المنتج غير متوفر حالياً.", quick_replies=_fb_home_quick_replies(ui_mode=ui_mode))
+                await _fb_send_text(psid, "❌ هذا المنتج غير متوفر حالياً.", quick_replies=_fb_home_quick_replies(ui_mode=eff_mode))
                 return
             st = await s.get(Store, p.store_id)
             rating = await get_store_rating(st.id, s) if st else "—"
             p.views = int(p.views or 0) + 1
             await s.commit()
 
-        for photo_idx, fid in ((1, p.photo_file_id), (2, p.photo_file_id_2), (3, p.photo_file_id_3)):
-            if fid:
+        photo_pairs = [(p.id, idx_i) for idx_i, fid in ((1, p.photo_file_id), (2, p.photo_file_id_2), (3, p.photo_file_id_3)) if fid]
+        if photo_pairs:
+            await _fb_prefetch_product_photos(psid, photo_pairs)
+            for _pid, photo_idx in photo_pairs:
                 await _fb_send_product_photo(psid, p.id, idx=photo_idx)
 
         price_val = _current_price(p)
         desc = (p.description or "لا يوجد وصف إضافي.").strip()[:700]
-        vars_line = f"\n🎨 الخيارات: {p.variations}" if p.variations else ""
+        vars_line = f"\n🎨 الخيارات المتاحة: {p.variations}" if p.variations else ""
+        st_badge = store_badges(st, "ar") if st else ""
         msg = (
             f"🏷️ {p.title}\n"
             f"━━━━━━━━━━━━━━━\n"
             f"💰 السعر: {price_val:g} {p.currency}\n"
-            f"🏪 المتجر: {st.name if st else '-'} ({rating})\n"
-            f"📦 التوفر: {'متوفر ✅' if not p.is_out_of_stock else 'نفد المخزون ❌'}{vars_line}\n"
+            f"🏬 المتجر: {st.name if st else '-'} {st_badge} ({rating})\n"
+            f"📦 التوفر: {'متوفر ✅' if not p.is_out_of_stock else 'غير متوفر حالياً ❌'}{vars_line}\n"
             f"━━━━━━━━━━━━━━━\n"
-            f"📝 {desc}\n"
-            f"📌 للطلب السريع اكتب: «اطلب {p.id}» | لمراسلة البائع: «اسأل {p.id}»"
+            f"📝 الوصف: {desc}\n"
+            f"📌 للطلب المباشر أرسل: «اطلب {p.id}» | للاستفسار: «اسأل {p.id}»"
         )
         qrs = [
-            ("🛒 اطلب الآن", f"FB_ORDER:{p.id}"),
-            ("💬 اسأل البائع", f"FB_CHAT:{p.id}"),
-            ("🛍️ تصفح المنتجات", "FB_BROWSE:1"),
-            ("🏠 القائمة", "FB_HOME"),
+            ("🛒 طلب المنتج", f"FB_ORDER:{p.id}"),
+            ("💬 مراسلة البائع", f"FB_CHAT:{p.id}"),
+            ("🏬 بطاقة المتجر", f"FB_STORE_VIEW:{p.store_id}"),
+            ("🏠 القائمة الرئيسية", "FB_HOME"),
         ]
-        if ui_mode != "lite":
-            await _fb_send_buttons(
-                psid,
-                msg,
-                [
-                    {"type": "postback", "title": "🛒 اطلب الآن", "payload": f"FB_ORDER:{p.id}"},
-                    {"type": "postback", "title": "💬 اسأل البائع", "payload": f"FB_CHAT:{p.id}"},
-                    {"type": "postback", "title": "🏠 القائمة الرئيسية", "payload": "FB_HOME"},
-                ],
-                quick_replies=qrs,
-            )
-        else:
-            await _fb_send_text(psid, msg, quick_replies=qrs)
+        await _fb_send_buttons(
+            psid,
+            msg,
+            [
+                {"type": "postback", "title": "🛒 طلب المنتج", "payload": f"FB_ORDER:{p.id}"},
+                {"type": "postback", "title": "💬 مراسلة البائع", "payload": f"FB_CHAT:{p.id}"},
+                {"type": "postback", "title": "🏬 عرض المتجر", "payload": f"FB_STORE_VIEW:{p.store_id}"},
+            ],
+            quick_replies=qrs,
+        )
         return
 
     if cmd == "FB_SEARCH":
         await _set_fsm("search", {})
         await _fb_send_text(
             psid,
-            "🔎 اكتب ما تبحث عنه بالدارجة أو العربية أو الفرنسية (يدعم فلتر السعر أيضاً!):\n"
-            "مثال: «ساعة أقل من 4000» أو «حذاء رياضي» أو «توصيل لوهران»",
+            "🔎 البحث الذكي في السوق\n"
+            "يُرجى كتابة اسم المنتج أو السعر المطلوب (يدعم العربية والفرنسية والبحث بالسعر).\n"
+            "مثال: «ساعة أقل من 4000» أو «حذاء رياضي» أو «التوصيل إلى وهران».",
             quick_replies=[("❌ إلغاء", "FB_HOME")],
         )
         return
@@ -16701,15 +17040,15 @@ async def _handle_messenger_event(
         page = max(1, int(parts[1]) if len(parts) > 1 and parts[1].isdigit() else 1)
         kw = str(cur_data.get("search_kw") or cur_data.get("kw") or "").strip()
         if not kw:
-            await _fb_send_text(psid, "🔎 اكتب كلمة البحث من جديد:", quick_replies=[("❌ إلغاء", "FB_HOME")])
+            await _fb_send_text(psid, "🔎 يُرجى كتابة عبارة البحث من جديد:", quick_replies=[("❌ إلغاء", "FB_HOME")])
             await _set_fsm("search", {})
             return
-        handled_pg = await _fb_run_smart_search(psid, kw, page=page, ui_mode=ui_mode)
+        handled_pg = await _fb_run_smart_search(psid, kw, page=page, ui_mode=eff_mode)
         if not handled_pg:
             await _fb_send_text(
                 psid,
-                f"😕 لم نجد منتجات مطابقة لـ «{kw}».",
-                quick_replies=_fb_home_quick_replies(ui_mode=ui_mode),
+                f"ℹ️ لم يتم العثور على منتجات مطابقة لعبارة «{kw}».",
+                quick_replies=_fb_home_quick_replies(ui_mode=eff_mode),
             )
         return
 
@@ -16728,17 +17067,17 @@ async def _handle_messenger_event(
         if not orders:
             await _fb_send_text(
                 psid,
-                "📭 ليس لديك أي طلبات مسجّلة حتى الآن.\nتصفح المنتجات واطلب أول منتج لك بسهولة!",
-                quick_replies=_fb_home_quick_replies(ui_mode=ui_mode),
+                "📭 لا توجد طلبات مسجّلة في حسابكم حتى الآن.\nيمكنكم تصفح المنتجات وإتمام طلبكم الأول بكل سهولة.",
+                quick_replies=_fb_home_quick_replies(ui_mode=eff_mode),
             )
             return
         st_lbls = {
             "pending": "⏳ قيد المراجعة",
             "shipped": "🚚 تم الشحن",
             "completed": "✅ مكتمل",
-            "cancelled": "❌ ملغي",
+            "cancelled": "❌ ملغى",
         }
-        lines = ["📦 طلباتك الأخيرة:", "━━━━━━━━━━━━━━━"]
+        lines = ["📦 سجل طلباتكم الأخيرة:", "━━━━━━━━━━━━━━━"]
         qrs: list[tuple[str, str]] = []
         for o in orders:
             tot = float(o.price or 0.0) + float(o.delivery_fee or 0.0)
@@ -16774,11 +17113,11 @@ async def _handle_messenger_event(
         if not chats:
             await _fb_send_text(
                 psid,
-                "📭 لا توجد محادثات بعد.\nاضغط «💬 اسأل البائع» تحت أي منتج (أو أرسل «اسأل رقم_المنتج») لبدء محادثة سرية ومشفّرة فوراً!",
-                quick_replies=_fb_home_quick_replies(ui_mode=ui_mode),
+                "📭 لا توجد محادثات مسجّلة حتى الآن.\nاضغطوا على «💬 مراسلة البائع» تحت أي منتج (أو أرسلوا «اسأل رقم_المنتج») لبدء محادثة سرية ومشفّرة مباشرة.",
+                quick_replies=_fb_home_quick_replies(ui_mode=eff_mode),
             )
             return
-        lines = ["🔒💬 محادثاتك المشفّرة مع المتاجر:", "━━━━━━━━━━━━━━━"]
+        lines = ["🔒💬 محادثاتكم المشفّرة مع المتاجر:", "━━━━━━━━━━━━━━━"]
         qrs = []
         for c in chats:
             sn = st_map.get(c.store_id, f"متجر #{c.store_id}")
@@ -16824,7 +17163,7 @@ async def _handle_messenger_event(
                             s, st, bridge_uid, product_id=p.id, subject=f"منتج: {p.title}"
                         )
             if not chat_obj:
-                await _fb_send_text(psid, "❌ تعذر فتح المحادثة.", quick_replies=_fb_home_quick_replies(ui_mode=ui_mode))
+                await _fb_send_text(psid, "❌ تعذّر فتح المحادثة المطلوبة.", quick_replies=_fb_home_quick_replies(ui_mode=eff_mode))
                 return
             recent = (
                 await s.execute(
@@ -16841,7 +17180,7 @@ async def _handle_messenger_event(
         await _set_fsm("chat_active", {"chat_id": cid, "store_name": store_name})
         hist_lines = []
         for m in reversed(recent):
-            who = "🛍️ أنت" if m.sender_role == "buyer" else (f"🏪 {store_name}" if m.sender_role == "seller" else "🛡️ الإدارة")
+            who = "🛍️ أنتم" if m.sender_role == "buyer" else (f"🏪 {store_name}" if m.sender_role == "seller" else "🛡️ الإدارة")
             hist_lines.append(f"{who}: {_chat_decrypt(m.body_enc)}")
         hist_block = ("\n━━━━━━━━━━━━━━━\n" + "\n".join(hist_lines)) if hist_lines else ""
         await _fb_send_text(
@@ -16849,11 +17188,11 @@ async def _handle_messenger_event(
             f"🔒💬 محادثة مشفّرة مباشرة مع 🏪 {store_name}\n"
             f"📌 {subj} (#{cid}){hist_block}\n"
             f"━━━━━━━━━━━━━━━\n"
-            f"✍️ اكتب رسالتك الآن وستصل فوراً لبائع تلجرام (أو أرسل «رجوع» لإنهاء المحادثة):",
+            f"✍️ يُرجى كتابة رسالتكم الآن لتصل مباشرة إلى بائع تيليجرام (أو أرسلوا «رجوع» لإنهاء المحادثة):",
             quick_replies=[
                 ("❓ هل المنتج متوفر؟", "FB_CHAT_Q:0"),
                 ("📏 المقاسات والألوان؟", "FB_CHAT_Q:1"),
-                ("🚚 سعر التوصيل؟", "FB_CHAT_Q:2"),
+                ("🚚 تكلفة التوصيل؟", "FB_CHAT_Q:2"),
                 ("⏹️ إنهاء المحادثة", "FB_HOME"),
             ],
         )
@@ -16867,7 +17206,7 @@ async def _handle_messenger_event(
             if ok:
                 await _fb_send_text(
                     psid,
-                    "✅🔒 تم إرسال سؤالك المشفّر للبائع! سيصلك رده هنا فور إرساله.",
+                    "✅🔒 تم إرسال استفساركم المشفّر إلى البائع بنجاح؛ سيصلكم الرد هنا فور توفره.",
                     quick_replies=[("⏹️ إنهاء المحادثة", "FB_HOME"), ("🛍️ تصفح المنتجات", "FB_BROWSE:1")],
                 )
                 return
@@ -16878,7 +17217,7 @@ async def _handle_messenger_event(
         async with Session() as s:
             p = await s.get(Product, pid)
             if not p or p.is_deleted or p.status != "approved" or p.is_out_of_stock:
-                await _fb_send_text(psid, "⚠️ عذراً، هذا المنتج غير متوفر حالياً.", quick_replies=_fb_home_quick_replies(ui_mode=ui_mode))
+                await _fb_send_text(psid, "ℹ️ عذراً، هذا المنتج غير متوفر حالياً.", quick_replies=_fb_home_quick_replies(ui_mode=eff_mode))
                 return
             st = await s.get(Store, p.store_id)
             mu_row = await s.get(MessengerUser, mu.id)
@@ -16891,27 +17230,27 @@ async def _handle_messenger_event(
         if saved_name:
             qrs.append((saved_name, f"FB_USE_NAME:{saved_name}"))
         qrs.append(("❌ إلغاء الطلب", "FB_HOME"))
-        live_hdr = "🔴 حجز سريع من البث المباشر" if is_live_ord else "🛒 طلب سريع"
-        saved_hint = f"\n💡 أو أرسل «نفسه» لاستخدام: {saved_name}" if saved_name else ""
+        live_hdr = "🔴 حجز سريع من البث المباشر" if is_live_ord else "🛒 طلب منتج"
+        saved_hint = f"\n💡 أو أرسلوا عبارة «نفسه» لاعتماد الاسم المحفوظ: {saved_name}" if saved_name else ""
         await _fb_send_text(
             psid,
             f"{live_hdr} — {p.title}\n"
             f"💰 السعر: {_current_price(p):g} {p.currency} | 🏪 {st.name if st else '-'}\n"
             f"━━━━━━━━━━━━━━━\n"
-            f"1️⃣/4 اكتب اسمك الكامل:{saved_hint}",
+            f"1️⃣/4 يُرجى كتابة اسمكم الكامل:{saved_hint}",
             quick_replies=qrs,
         )
         return
 
     if cur_state == "search" and clean_txt:
         await _set_fsm("", {})
-        handled_smart = await _fb_run_smart_search(psid, clean_txt, page=1, ui_mode=ui_mode)
+        handled_smart = await _fb_run_smart_search(psid, clean_txt, page=1, ui_mode=eff_mode)
         if handled_smart:
             return
         await _fb_send_text(
             psid,
-            f"😕 لم نجد منتجات مطابقة لـ «{clean_txt[:40]}». جرّب كلمة أخرى أو أرسل «1» لتصفح الكل:",
-            quick_replies=_fb_home_quick_replies(ui_mode=ui_mode),
+            f"ℹ️ لم يتم العثور على منتجات مطابقة لعبارة «{clean_txt[:40]}». يمكنكم تجربة كلمة أخرى أو إرسال «1» لتصفح جميع المنتجات:",
+            quick_replies=_fb_home_quick_replies(ui_mode=eff_mode),
         )
         return
 
@@ -16922,7 +17261,7 @@ async def _handle_messenger_event(
             if ok:
                 await _fb_send_text(
                     psid,
-                    "✅🔒 تم تشفير رسالتك وإرسالها للبائع!\nيمكنك إرسال رسالة أخرى أو كتابة «رجوع» لإنهاء المحادثة:",
+                    "✅🔒 تم تشفير رسالتكم وإرسالها إلى البائع.\nيمكنكم متابعة المراسلة أو إرسال «رجوع» لإنهاء المحادثة:",
                     quick_replies=[("⏹️ إنهاء المحادثة", "FB_HOME"), ("🛍️ تصفح المنتجات", "FB_BROWSE:1")],
                 )
                 return
@@ -16935,7 +17274,7 @@ async def _handle_messenger_event(
         else:
             name_val = clean_txt
         if len(name_val.strip()) < 2:
-            await _fb_send_text(psid, "⚠️ يرجى كتابة اسمك الكامل بشكل صحيح:", quick_replies=[("❌ إلغاء", "FB_HOME")])
+            await _fb_send_text(psid, "⚠️ يُرجى كتابة الاسم الكامل بشكل صحيح:", quick_replies=[("❌ إلغاء", "FB_HOME")])
             return
         cur_data["name"] = name_val.strip()[:100]
         await _set_fsm("order_phone", cur_data)
@@ -16943,10 +17282,10 @@ async def _handle_messenger_event(
         if mu.saved_phone:
             qrs.append((mu.saved_phone, f"FB_USE_PHONE:{mu.saved_phone}"))
         qrs.append(("❌ إلغاء", "FB_HOME"))
-        phone_hint = f"\n💡 أو أرسل «نفسه» لاستخدام: {mu.saved_phone}" if mu.saved_phone else ""
+        phone_hint = f"\n💡 أو أرسلوا «نفسه» لاعتماد الرقم المحفوظ: {mu.saved_phone}" if mu.saved_phone else ""
         await _fb_send_text(
             psid,
-            f"2️⃣/4 أرسل رقم هاتفك للتأكيد والتوصيل (مثال: 0550123456):{phone_hint}",
+            f"2️⃣/4 يُرجى إرسال رقم هاتفكم للتأكيد والتوصيل (مثال: 0550123456):{phone_hint}",
             quick_replies=qrs,
         )
         return
@@ -16960,7 +17299,7 @@ async def _handle_messenger_event(
             phone_val = clean_txt
         digits = re.sub(r"[^\d]", "", phone_val)
         if not (9 <= len(digits) <= 15):
-            await _fb_send_text(psid, "⚠️ رقم الهاتف غير صحيح. أرسل رقماً صحيحاً (9 إلى 15 رقماً):", quick_replies=[("❌ إلغاء", "FB_HOME")])
+            await _fb_send_text(psid, "⚠️ رقم الهاتف غير صالح؛ يُرجى إدخال رقم صحيح مكوّن من 9 إلى 15 رقماً:", quick_replies=[("❌ إلغاء", "FB_HOME")])
             return
         cur_data["phone"] = phone_val.strip()[:25]
         await _set_fsm("order_wilaya", cur_data)
@@ -16971,13 +17310,13 @@ async def _handle_messenger_event(
             qrs.append((f"{wcode} {ALGERIA_WILAYAS[wcode]}", f"FB_USE_WIL:{wcode}"))
         qrs.append(("❌ إلغاء", "FB_HOME"))
         wil_hint = (
-            f"\n💡 أو أرسل «نفسه» لولايتك السابقة ({mu.saved_wilaya} - {ALGERIA_WILAYAS[mu.saved_wilaya]})"
+            f"\n💡 أو أرسلوا «نفسه» لاعتماد ولايتكم السابقة ({mu.saved_wilaya} - {ALGERIA_WILAYAS[mu.saved_wilaya]})"
             if (mu.saved_wilaya and mu.saved_wilaya in ALGERIA_WILAYAS)
             else ""
         )
         await _fb_send_text(
             psid,
-            f"3️⃣/4 اكتب رقم ولايتك (01 إلى 58) أو اسمها (مثال: 16 أو وهران):{wil_hint}",
+            f"3️⃣/4 يُرجى كتابة رقم الولاية (من 01 إلى 58) أو اسمها (مثال: 16 أو وهران):{wil_hint}",
             quick_replies=qrs,
         )
         return
@@ -16993,7 +17332,7 @@ async def _handle_messenger_event(
         if not w_code:
             await _fb_send_text(
                 psid,
-                "⚠️ لم نتعرف على الولاية. اكتب رقم الولاية (من 01 إلى 58) أو اسمها الصحيح (مثال: 16 أو الجزائر):",
+                "⚠️ تعذّر التعرّف على الولاية؛ يُرجى كتابة رقم الولاية (01 إلى 58) أو اسمها الصحيح (مثال: 16 أو الجزائر):",
                 quick_replies=[("❌ إلغاء", "FB_HOME")],
             )
             return
@@ -17009,10 +17348,10 @@ async def _handle_messenger_event(
         await _set_fsm("order_dtype", cur_data)
         await _fb_send_text(
             psid,
-            f"🚚 اختر طريقة التوصيل لولاية {w_code} - {ALGERIA_WILAYAS[w_code]}:\n"
-            f"1️⃣ 🏠 لباب المنزل: {home_fee:g} {curr}\n"
-            f"2️⃣ 🏢 لمكتب التوصيل (Stop Desk): {desk_fee:g} {curr}\n"
-            f"💡 أرسل رقم 1 أو 2:",
+            f"🚚 يُرجى اختيار طريقة التوصيل لولاية {w_code} - {ALGERIA_WILAYAS[w_code]}:\n"
+            f"1️⃣ 🏠 التوصيل إلى باب المنزل: {home_fee:g} {curr}\n"
+            f"2️⃣ 🏢 التوصيل إلى مكتب الاستلام (Stop Desk): {desk_fee:g} {curr}\n"
+            f"💡 أرسلوا رقم 1 أو 2:",
             quick_replies=[
                 (f"🏠 منزل ({home_fee:g})", "FB_DTYPE:home"),
                 (f"🏢 مكتب ({desk_fee:g})", "FB_DTYPE:desk"),
@@ -17029,7 +17368,7 @@ async def _handle_messenger_event(
         else:
             await _fb_send_text(
                 psid,
-                "⚠️ أرسل 1 للتوصيل للمنزل أو 2 لمكتب التوصيل:",
+                "⚠️ يُرجى إرسال 1 للتوصيل إلى المنزل أو 2 لمكتب الاستلام:",
                 quick_replies=[("🏠 منزل", "FB_DTYPE:home"), ("🏢 مكتب", "FB_DTYPE:desk"), ("❌ إلغاء", "FB_HOME")],
             )
             return
@@ -17039,10 +17378,10 @@ async def _handle_messenger_event(
         if mu.saved_address:
             qrs.append((_fb_clip(mu.saved_address, 20), "FB_USE_ADDR"))
         qrs.append(("❌ إلغاء", "FB_HOME"))
-        addr_hint = f"\n💡 أو أرسل «نفسه» لاستخدام: {mu.saved_address[:80]}" if mu.saved_address else ""
+        addr_hint = f"\n💡 أو أرسلوا «نفسه» لاعتماد العنوان المحفوظ: {mu.saved_address[:80]}" if mu.saved_address else ""
         await _fb_send_text(
             psid,
-            f"4️⃣/4 اكتب بلديتك وعنوان التوصيل بدقة:{addr_hint}",
+            f"4️⃣/4 يُرجى كتابة البلدية وعنوان التوصيل بدقة:{addr_hint}",
             quick_replies=qrs,
         )
         return
@@ -17053,7 +17392,7 @@ async def _handle_messenger_event(
         else:
             addr_val = clean_txt
         if len(addr_val.strip()) < 3:
-            await _fb_send_text(psid, "⚠️ يرجى كتابة البلدية والعنوان بشكل واضح:", quick_replies=[("❌ إلغاء", "FB_HOME")])
+            await _fb_send_text(psid, "⚠️ يُرجى كتابة اسم البلدية والعنوان بشكل واضح:", quick_replies=[("❌ إلغاء", "FB_HOME")])
             return
         cur_data["address"] = addr_val.strip()[:280]
         await _set_fsm("order_confirm", cur_data)
@@ -17062,7 +17401,7 @@ async def _handle_messenger_event(
             p = await s.get(Product, pid)
         if not p:
             await _set_fsm("", {})
-            await _fb_send_text(psid, "⚠️ المنتج غير متوفر.", quick_replies=_fb_home_quick_replies(ui_mode=ui_mode))
+            await _fb_send_text(psid, "ℹ️ عذراً، المنتج غير متوفر حالياً.", quick_replies=_fb_home_quick_replies(ui_mode=eff_mode))
             return
         fee = float(cur_data.get("desk_fee") if cur_data.get("delivery_type") == "desk" else cur_data.get("home_fee") or 0.0)
         price_val = _current_price(p)
@@ -17070,17 +17409,17 @@ async def _handle_messenger_event(
         dtype_lbl = "🏢 مكتب التوصيل" if cur_data.get("delivery_type") == "desk" else "🏠 باب المنزل"
         await _fb_send_text(
             psid,
-            f"📋 ملخص طلبك قبل التأكيد:\n"
+            f"📋 ملخّص الطلب قبل التأكيد النهائي:\n"
             f"━━━━━━━━━━━━━━━\n"
             f"🏷️ المنتج: {p.title}\n"
-            f"👤 الاسم: {cur_data['name']}\n"
-            f"📞 الهاتف: {cur_data['phone']}\n"
+            f"👤 الاسم الكامل: {cur_data['name']}\n"
+            f"📞 رقم الهاتف: {cur_data['phone']}\n"
             f"🗺️ الولاية: {w_code} - {ALGERIA_WILAYAS.get(w_code, '')}\n"
             f"📍 العنوان: {cur_data['address']}\n"
             f"🚚 التوصيل: {dtype_lbl} ({fee:g} {p.currency})\n"
-            f"💰 الإجمالي: {price_val + fee:g} {p.currency}\n"
+            f"💰 الإجمالي المطلوب: {price_val + fee:g} {p.currency}\n"
             f"━━━━━━━━━━━━━━━\n"
-            f"✅ أرسل كلمة «تأكيد» (أو اضغط الزر) لإرساله فوراً للبائع، أو «إلغاء» للتراجع:",
+            f"✅ لإرسال الطلب إلى البائع، أرسلوا كلمة «تأكيد» (أو اضغطوا زر التأكيد)، أو «إلغاء» للتراجع:",
             quick_replies=[
                 ("✅ تأكيد الطلب", "FB_CONFIRM_ORDER"),
                 ("❌ إلغاء", "FB_HOME"),
@@ -17094,16 +17433,16 @@ async def _handle_messenger_event(
             return
         await _fb_send_text(
             psid,
-            "أرسل «تأكيد» لإتمام الطلب أو «إلغاء» للرجوع:",
+            "يُرجى إرسال كلمة «تأكيد» لإتمام الطلب أو «إلغاء» للتراجع:",
             quick_replies=[("✅ تأكيد الطلب", "FB_CONFIRM_ORDER"), ("❌ إلغاء", "FB_HOME")],
         )
         return
 
     if clean_txt and len(clean_txt) >= 2:
-        if await _fb_run_smart_search(psid, clean_txt, page=1, ui_mode=ui_mode):
+        if await _fb_run_smart_search(psid, clean_txt, page=1, ui_mode=eff_mode):
             return
 
-    await _fb_send_home_menu(psid, ui_mode=ui_mode)
+    await _fb_send_home_menu(psid, ui_mode=eff_mode)
 
 
 # ─── aiohttp Web Routes (Meta Webhook, Safe Media Proxy, Health, Sandbox) ───
@@ -17139,6 +17478,24 @@ async def _web_media_product(request: web.Request) -> web.Response:
     idx = int(idx_raw) if idx_raw in ("1", "2", "3") else 1
 
     img_data = await _get_product_photo_bytes(pid, idx=idx)
+    if img_data is None:
+        return web.Response(status=404, text="Not found")
+    raw_bytes, ctype = img_data
+    return web.Response(
+        body=raw_bytes,
+        content_type=ctype,
+        headers={"Cache-Control": "public, max-age=600", "X-Content-Type-Options": "nosniff"},
+    )
+
+
+async def _web_media_store(request: web.Request) -> web.Response:
+    """Allowlisted store logo proxy: serves existing store logo images safely."""
+    _capture_request_base_url(request)
+    sid_raw = request.match_info.get("sid", "")
+    if not sid_raw.isdigit():
+        return web.Response(status=400, text="Invalid store ID")
+    sid = int(sid_raw)
+    img_data = await _get_store_logo_bytes(sid)
     if img_data is None:
         return web.Response(status=404, text="Not found")
     raw_bytes, ctype = img_data
@@ -17229,13 +17586,13 @@ async def _fb_send_private_reply(
         "Content-Type": "application/json",
     }
     try:
-        async with ClientSession(timeout=ClientTimeout(total=12)) as client:
-            async with client.post(url, json=body, headers=headers) as resp:
-                if resp.status >= 400:
-                    err_txt = await resp.text()
-                    logger.warning("FB Private Reply HTTP %s: %s", resp.status, err_txt[:250])
-                    return False
-                return True
+        client = await _get_http_session()
+        async with client.post(url, json=body, headers=headers, timeout=ClientTimeout(total=12)) as resp:
+            if resp.status >= 400:
+                err_txt = await resp.text()
+                logger.warning("FB Private Reply HTTP %s: %s", resp.status, err_txt[:250])
+                return False
+            return True
     except Exception as exc:
         logger.warning("FB Private Reply error: %s", exc)
         return False
@@ -17262,13 +17619,13 @@ async def _fb_reply_to_comment_public(
         "Content-Type": "application/json",
     }
     try:
-        async with ClientSession(timeout=ClientTimeout(total=12)) as client:
-            async with client.post(url, json={"message": clean_text}, headers=headers) as resp:
-                if resp.status >= 400:
-                    err_txt = await resp.text()
-                    logger.warning("FB Public Comment Reply HTTP %s: %s", resp.status, err_txt[:250])
-                    return False
-                return True
+        client = await _get_http_session()
+        async with client.post(url, json={"message": clean_text}, headers=headers, timeout=ClientTimeout(total=12)) as resp:
+            if resp.status >= 400:
+                err_txt = await resp.text()
+                logger.warning("FB Public Comment Reply HTTP %s: %s", resp.status, err_txt[:250])
+                return False
+            return True
     except Exception as exc:
         logger.warning("FB Public Comment Reply error: %s", exc)
         return False
@@ -17542,11 +17899,11 @@ async def _fb_sync_messenger_profile() -> tuple[bool, str]:
     if not token:
         return (
             False,
-            "⚠️ لم يتم ضبط <code>FB_PAGE_ACCESS_TOKEN</code> بعد (الوضع التجريبي مفعل حالياً).\n\n"
+            "⚠️ لم يتم ضبط <code>FB_PAGE_ACCESS_TOKEN</code> بعد (الوضع التجريبي مفعّل حالياً).\n\n"
             "📋 <b>الإعدادات الجاهزة للمزامنة فور ربط صفحة فيسبوك:</b>\n"
-            "• زر البداية (Get Started) ← القائمة الرئيسية\n"
-            "• 4 أسئلة بداية (Ice Breakers): تصفح المنتجات / البحث الذكي / افتح متجرك بتلجرام / تتبع طلبي\n"
-            "• القائمة الثابتة (Persistent Menu): 🛍️ تصفح المنتجات • 🏪 افتح متجرك بتلجرام • 📦 طلباتي ومحادثاتي",
+            "• زر البدء (Get Started) ← القائمة الرئيسية\n"
+            "• 4 أسئلة بداية (Ice Breakers): تصفح المنتجات / دليل المتاجر / البحث الذكي / إنشاء متجر عبر تيليجرام\n"
+            "• القائمة الثابتة (Persistent Menu): 🛍️ تصفح المنتجات • 🏬 دليل المتاجر • 🏪 إنشاء متجر بتيليجرام",
         )
 
     url = f"https://graph.facebook.com/{FB_GRAPH_VERSION}/me/messenger_profile"
@@ -17559,14 +17916,14 @@ async def _fb_sync_messenger_profile() -> tuple[bool, str]:
         "greeting": [
             {
                 "locale": "default",
-                "text": "أهلاً بك {{user_first_name}} في Market Bot 🛍️ تصفح المنتجات بالصور أو افتح متجرك على تيليجرام!",
+                "text": "أهلاً بكم {{user_first_name}} في منصة Market Bot 🛍️ للتسوق الإلكتروني — تصفحوا المتاجر والمنتجات أو أنشئوا متجركم عبر تيليجرام.",
             }
         ],
         "ice_breakers": [
             {"question": "🛍️ تصفح أحدث المنتجات بالصور", "payload": "FB_BROWSE:1"},
-            {"question": "🚀 أريد فتح متجر وربط حسابي بتلجرام", "payload": "FB_CREATE_STORE"},
-            {"question": "🔎 أبحث عن منتج معين أو سعر محدد", "payload": "FB_SEARCH"},
-            {"question": "📦 تتبع حالة طلبي", "payload": "FB_ORDERS"},
+            {"question": "🏬 استعراض المتاجر المعتمدة", "payload": "FB_STORES:1"},
+            {"question": "🚀 إنشاء متجر والربط مع تيليجرام", "payload": "FB_CREATE_STORE"},
+            {"question": "🔎 البحث الذكي عن منتج أو سعر", "payload": "FB_SEARCH"},
         ],
         "persistent_menu": [
             {
@@ -17574,26 +17931,26 @@ async def _fb_sync_messenger_profile() -> tuple[bool, str]:
                 "composer_input_disabled": False,
                 "call_to_actions": [
                     {"type": "postback", "title": "🛍️ تصفح المنتجات", "payload": "FB_BROWSE:1"},
-                    {"type": "postback", "title": "🏪 افتح متجرك بتلجرام", "payload": "FB_CREATE_STORE"},
-                    {"type": "postback", "title": "📦 طلباتي ومحادثاتي", "payload": "FB_ORDERS"},
+                    {"type": "postback", "title": "🏬 دليل المتاجر", "payload": "FB_STORES:1"},
+                    {"type": "postback", "title": "🏪 إنشاء متجر بتيليجرام", "payload": "FB_CREATE_STORE"},
                 ],
             }
         ],
     }
     try:
-        async with ClientSession(timeout=ClientTimeout(total=15)) as client:
-            async with client.post(url, json=payload, headers=headers) as resp:
-                resp_txt = await resp.text()
-                if resp.status >= 400:
-                    logger.warning("Messenger Profile Sync HTTP %s: %s", resp.status, resp_txt[:300])
-                    return False, f"❌ رفضت Meta المزامنة (HTTP {resp.status}):\n<code>{esc(resp_txt[:220])}</code>"
-                return (
-                    True,
-                    "✅ <b>تمت مزامنة ملف صفحة فيسبوك بنجاح!</b>\n"
-                    "• زر <b>ابدأ</b> مفعّل\n"
-                    "• <b>4 أسئلة بداية (Ice Breakers)</b> مفعّلة (بما فيها فتح متجر بتلجرام)\n"
-                    "• <b>القائمة الثابتة (Persistent Menu)</b> مفعّلة أسفل ماسنجر",
-                )
+        client = await _get_http_session()
+        async with client.post(url, json=payload, headers=headers, timeout=ClientTimeout(total=15)) as resp:
+            resp_txt = await resp.text()
+            if resp.status >= 400:
+                logger.warning("Messenger Profile Sync HTTP %s: %s", resp.status, resp_txt[:300])
+                return False, f"❌ رفضت Meta المزامنة (HTTP {resp.status}):\n<code>{esc(resp_txt[:220])}</code>"
+            return (
+                True,
+                "✅ <b>تمت مزامنة إعدادات صفحة فيسبوك بنجاح!</b>\n"
+                "• زر <b>ابدأ</b> مفعّل\n"
+                "• <b>4 أسئلة بداية (Ice Breakers)</b> مفعّلة\n"
+                "• <b>القائمة الثابتة (Persistent Menu)</b> مفعّلة أسفل ماسنجر",
+            )
     except Exception as exc:
         logger.warning("Messenger Profile Sync error: %s", exc)
         return False, f"⚠️ خطأ اتصال بـ Meta API: <code>{esc(str(exc)[:180])}</code>"
@@ -17619,7 +17976,8 @@ async def publish_product_to_facebook_page(
         if p.fb_post_id and not force:
             return False, "already_posted"
         st = await s.get(Store, p.store_id)
-        store_name = st.name if st else "متجر السوق"
+        store_name = st.name if st else "متجر معتمد"
+        st_badge = store_badges(st, "ar") if st else ""
         price_val = _current_price(p)
         curr = p.currency or DEFAULT_CURRENCY
         ptitle = p.title
@@ -17627,13 +17985,18 @@ async def publish_product_to_facebook_page(
         has_photo = bool(p.photo_file_id)
         owner_uid = st.owner_tg_id if st else (ADMIN_IDS[0] if ADMIN_IDS else 0)
 
+    page_handle = _fb_page_username()
+    mme_link = f"https://m.me/{page_handle}?ref=PROD_{pid}" if page_handle else ""
+    store_line = f"🏬 المتجر: {store_name} {st_badge}".strip()
+    link_line = f"\n🔗 للطلب المباشر عبر ماسنجر:\n{mme_link}" if mme_link else ""
     caption = (
-        f"🔥 جديدنا الآن: {ptitle}\n"
+        f"🆕 جديد المتجر: {ptitle}\n"
         f"💰 السعر: {price_val:g} {curr}\n"
-        f"🏪 المتجر: {store_name}\n"
-        f"🚚 التوصيل متوفر إلى 58 ولاية والدفع عند الاستلام (COD)!\n"
-        + (f"\n📝 {pdesc}\n" if pdesc else "")
-        + f"\n📩 علّق بـ «السعر» أو «أريد» أو «كود {pid}» ليصلك زر الطلب الفوري في الخاص! 👇"
+        f"{store_line}\n"
+        f"🚚 التوصيل متوفر إلى 58 ولاية مع الدفع عند الاستلام (COD).\n"
+        + (f"\n📝 الوصف: {pdesc}\n" if pdesc else "")
+        + f"\n📩 يُرجى التعليق بـ «السعر» أو «طلب» أو «كود {pid}» لتصلكم بطاقة المنتج وزر الطلب في الخاص 👇"
+        + link_line
     )
 
     token = _fb_token()
@@ -17651,36 +18014,39 @@ async def publish_product_to_facebook_page(
     pub_base = _fb_public_base_url()
     fb_post_id = ""
     try:
-        async with ClientSession(timeout=ClientTimeout(total=22)) as client:
-            if has_photo:
-                photo_url = f"https://graph.facebook.com/{FB_GRAPH_VERSION}/me/photos"
-                if pub_base:
-                    img_url = f"{pub_base}/media/product/{pid}"
-                    async with client.post(photo_url, json={"url": img_url, "caption": caption}, headers=headers) as resp:
+        client = await _get_http_session()
+        if has_photo:
+            photo_url = f"https://graph.facebook.com/{FB_GRAPH_VERSION}/me/photos"
+            if pub_base:
+                img_url = f"{pub_base}/media/product/{pid}"
+                async with client.post(photo_url, json={"url": img_url, "caption": caption}, headers=headers, timeout=ClientTimeout(total=22)) as resp:
+                    if resp.status < 400:
+                        j = await resp.json()
+                        fb_post_id = str(j.get("post_id") or j.get("id") or "").strip()
+            if not fb_post_id:
+                img_data = await _get_product_photo_bytes(pid, idx=1)
+                if img_data:
+                    raw_bytes, ctype = img_data
+                    ext = "png" if ctype == "image/png" else "jpg"
+                    form = FormData()
+                    form.add_field("caption", caption)
+                    form.add_field("source", raw_bytes, filename=f"post_{pid}.{ext}", content_type=ctype)
+                    async with client.post(photo_url, data=form, headers={"Authorization": f"Bearer {token}"}, timeout=ClientTimeout(total=25)) as resp:
                         if resp.status < 400:
                             j = await resp.json()
                             fb_post_id = str(j.get("post_id") or j.get("id") or "").strip()
-                if not fb_post_id:
-                    img_data = await _get_product_photo_bytes(pid, idx=1)
-                    if img_data:
-                        raw_bytes, ctype = img_data
-                        ext = "png" if ctype == "image/png" else "jpg"
-                        form = FormData()
-                        form.add_field("caption", caption)
-                        form.add_field("source", raw_bytes, filename=f"post_{pid}.{ext}", content_type=ctype)
-                        async with client.post(photo_url, data=form, headers={"Authorization": f"Bearer {token}"}) as resp:
-                            if resp.status < 400:
-                                j = await resp.json()
-                                fb_post_id = str(j.get("post_id") or j.get("id") or "").strip()
-            if not fb_post_id:
-                feed_url = f"https://graph.facebook.com/{FB_GRAPH_VERSION}/me/feed"
-                async with client.post(feed_url, json={"message": caption}, headers=headers) as resp:
-                    if resp.status >= 400:
-                        err_txt = await resp.text()
-                        logger.warning("FB Auto-Post HTTP %s: %s", resp.status, err_txt[:250])
-                        return False, f"❌ فشل النشر على فيسبوك (HTTP {resp.status}): <code>{esc(err_txt[:180])}</code>"
-                    j = await resp.json()
-                    fb_post_id = str(j.get("id") or "").strip()
+        if not fb_post_id:
+            feed_url = f"https://graph.facebook.com/{FB_GRAPH_VERSION}/me/feed"
+            feed_body: dict[str, Any] = {"message": caption}
+            if mme_link:
+                feed_body["link"] = mme_link
+            async with client.post(feed_url, json=feed_body, headers=headers, timeout=ClientTimeout(total=20)) as resp:
+                if resp.status >= 400:
+                    err_txt = await resp.text()
+                    logger.warning("FB Auto-Post HTTP %s: %s", resp.status, err_txt[:250])
+                    return False, f"❌ تعذّر النشر على فيسبوك (HTTP {resp.status}): <code>{esc(err_txt[:180])}</code>"
+                j = await resp.json()
+                fb_post_id = str(j.get("id") or "").strip()
     except Exception as exc:
         logger.warning("FB Auto-Post error: %s", exc)
         return False, f"⚠️ خطأ اتصال بفيسبوك: <code>{esc(str(exc)[:180])}</code>"
@@ -17708,7 +18074,157 @@ async def publish_product_to_facebook_page(
             ))
         await s.commit()
 
-    return True, f"✅ تم نشر المنتج <b>#{pid}</b> على صفحة فيسبوك (<code>{esc(fb_post_id)}</code>) وتم ربط قاعدة الرد التلقائي على تعليقاته تلقائياً!"
+    return True, f"✅ تم نشر المنتج <b>#{pid}</b> على صفحة فيسبوك (<code>{esc(fb_post_id)}</code>) وربط الرد التلقائي على تعليقاته بنجاح."
+
+
+async def publish_store_to_facebook_page(
+    bot: Optional[Bot],
+    sid: int,
+) -> tuple[bool, str]:
+    """Publish a Store Showcase Post to Facebook Page Feed with full badges, description, stats & Messenger ref=STORE_{sid} deep-link."""
+    async with Session() as s:
+        st = await s.get(Store, sid)
+        if not st:
+            return False, "❌ المتجر المطلوب غير موجود."
+        rating = await get_store_rating(st.id, s)
+        fcnt = int((await s.execute(select(func.count(StoreFollower.id)).where(StoreFollower.store_id == st.id))).scalar() or 0)
+        prods = (
+            await s.execute(
+                select(Product)
+                .where(
+                    Product.store_id == st.id,
+                    Product.status == "approved",
+                    Product.is_deleted.is_(False),
+                    Product.is_out_of_stock.is_(False),
+                )
+                .order_by(desc(Product.id))
+            )
+        ).scalars().all()
+        pcnt = len(prods)
+        top_prods = prods[:3]
+
+    badges_str = store_badges(st, "ar") or "متجر مسجّل"
+    tier_lbl = store_tier_label(st, "ar")
+    dc_obj = get_delivery_company(st.delivery_company or "")
+    dc_str = f"{dc_obj['emoji']} {dc_obj['name']}" if dc_obj else "توصيل وطني إلى 58 ولاية"
+    bio_txt = (st.share_text or st.bio or "متجر إلكتروني معتمد يوفّر منتجات مختارة بجودة عالية وتوصيل سريع لجميع الولايات.").strip()[:360]
+
+    page_handle = _fb_page_username()
+    store_mme = f"https://m.me/{page_handle}?ref=STORE_{sid}" if page_handle else ""
+    fallback_tg = store_link(sid, st.custom_slug or "")
+    entry_url = store_mme or fallback_tg
+
+    prods_preview = ""
+    if top_prods:
+        p_lines = [f"  • {p.title} ({_current_price(p):g} {p.currency})" for p in top_prods]
+        prods_preview = "\n🛍️ أبرز المنتجات المتوفرة:\n" + "\n".join(p_lines) + "\n"
+
+    caption = (
+        f"🏬 {st.name}\n"
+        f"🏅 الشارات والتصنيف: {badges_str} ({tier_lbl})\n"
+        f"⭐ التقييم: {rating} | 👥 المتابعون: {fcnt} | 📦 المنتجات المتوفرة: {pcnt}\n"
+        f"🚚 الشحن: {dc_str}\n"
+        "━━━━━━━━━━━━━━━\n"
+        f"📝 نبذة عن المتجر:\n{bio_txt}\n"
+        f"{prods_preview}"
+        "━━━━━━━━━━━━━━━\n"
+        f"📘 لفتح المتجر مباشرة داخل ماسنجر بكامل التفاصيل والمنتجات، يُرجى الضغط على الرابط التالي أو مراسلة الصفحة:\n"
+        f"{entry_url}\n"
+        f"💬 أو علّق بكلمة «تفاصيل» ليصلك رابط المتجر في رسالة خاصة."
+    )
+
+    token = _fb_token()
+    if not token:
+        mme_info = f"\n🔗 <b>رابط الدخول المباشر للمتجر في ماسنجر:</b>\n<code>{esc(entry_url)}</code>" if entry_url else ""
+        return (
+            False,
+            "⚠️ <b>تعذّر النشر التلقائي حالياً لعدم ضبط رمز صفحة فيسبوك (FB_PAGE_ACCESS_TOKEN).</b>\n\n"
+            "📋 <b>معاينة منشور المتجر الجاهز للنشر فور تفعيل الربط:</b>\n"
+            f"<pre>{esc(caption[:650])}</pre>"
+            f"{mme_info}",
+        )
+
+    headers = {
+        "Authorization": f"Bearer {token}",
+        "Content-Type": "application/json",
+    }
+    pub_base = _fb_public_base_url()
+    fb_post_id = ""
+    try:
+        client = await _get_http_session()
+        if st.logo_file_id:
+            photo_url = f"https://graph.facebook.com/{FB_GRAPH_VERSION}/me/photos"
+            if pub_base:
+                img_url = f"{pub_base}/media/store/{sid}"
+                async with client.post(photo_url, json={"url": img_url, "caption": caption}, headers=headers, timeout=ClientTimeout(total=22)) as resp:
+                    if resp.status < 400:
+                        j = await resp.json()
+                        fb_post_id = str(j.get("post_id") or j.get("id") or "").strip()
+            if not fb_post_id:
+                img_data = await _get_store_logo_bytes(sid)
+                if img_data:
+                    raw_bytes, ctype = img_data
+                    ext = "png" if ctype == "image/png" else "jpg"
+                    form = FormData()
+                    form.add_field("caption", caption)
+                    form.add_field("source", raw_bytes, filename=f"store_{sid}.{ext}", content_type=ctype)
+                    async with client.post(photo_url, data=form, headers={"Authorization": f"Bearer {token}"}, timeout=ClientTimeout(total=25)) as resp:
+                        if resp.status < 400:
+                            j = await resp.json()
+                            fb_post_id = str(j.get("post_id") or j.get("id") or "").strip()
+
+        if not fb_post_id:
+            feed_url = f"https://graph.facebook.com/{FB_GRAPH_VERSION}/me/feed"
+            feed_body: dict[str, Any] = {"message": caption}
+            if store_mme:
+                feed_body["link"] = store_mme
+            async with client.post(feed_url, json=feed_body, headers=headers, timeout=ClientTimeout(total=22)) as resp:
+                if resp.status >= 400:
+                    err_txt = await resp.text()
+                    logger.warning("FB Store Publish HTTP %s: %s", resp.status, err_txt[:250])
+                    return False, f"❌ تعذّر نشر بطاقة المتجر على فيسبوك (HTTP {resp.status}):\n<code>{esc(err_txt[:180])}</code>"
+                j = await resp.json()
+                fb_post_id = str(j.get("id") or "").strip()
+    except Exception as exc:
+        logger.warning("FB Store Publish error: %s", exc)
+        return False, f"⚠️ خطأ اتصال بفيسبوك أثناء النشر: <code>{esc(str(exc)[:180])}</code>"
+
+    if not fb_post_id:
+        return False, "⚠️ لم يُرجع فيسبوك معرّف المنشور بعد النشر."
+
+    latest_pid = top_prods[0].id if top_prods else None
+    async with Session() as s:
+        existing_rule = (
+            await s.execute(select(FbCommentRule).where(FbCommentRule.post_id == fb_post_id[:115]))
+        ).scalar_one_or_none()
+        if not existing_rule:
+            dm_custom = (
+                f"أهلاً {{name}} 👋\n"
+                f"🏬 تم فتح بطاقة متجر {st.name} ({badges_str}):\n"
+                f"📝 {bio_txt[:180]}\n"
+                + (f"🔗 تصفح المتجر بالكامل عبر ماسنجر:\n{store_mme}" if store_mme else "")
+            )
+            s.add(FbCommentRule(
+                owner_tg_id=st.owner_tg_id,
+                store_id=st.id,
+                post_id=fb_post_id[:115],
+                keywords=_FB_DEFAULT_COMMENT_KEYWORDS,
+                product_id=latest_pid,
+                dm_text=dm_custom[:500],
+                public_reply="تم إرسال بطاقة المتجر ورابط الدخول المباشر في رسالة خاصة على ماسنجر 📩",
+                is_active=True,
+            ))
+            await s.commit()
+
+    fb_post_url = f"https://www.facebook.com/{fb_post_id}"
+    return (
+        True,
+        f"✅ <b>تم نشر متجر «{esc(st.name)}» على صفحة فيسبوك بنجاح!</b>\n\n"
+        f"🆔 <b>معرّف المنشور:</b> <code>{esc(fb_post_id)}</code>\n"
+        f"🔗 <b>رابط المنشور:</b> {esc(fb_post_url)}\n"
+        + (f"📘 <b>رابط فتح المتجر في ماسنجر:</b> <code>{esc(store_mme)}</code>\n" if store_mme else "")
+        + "\n✨ تم أيضاً تفعيل الرد التلقائي على تعليقات هذا المنشور لفتح المتجر داخل ماسنجر مباشرة.",
+    )
 
 
 # ─── Telegram Admin UI: Unified Facebook & Messenger Control Hub ───
@@ -18523,6 +19039,9 @@ async def _web_fb_webhook_post(request: web.Request) -> web.Response:
                         payload=chosen_payload,
                         referral_ref=referral_ref,
                         referral_ad_id=referral_ad_id,
+                        has_quick_reply=bool(qr_payload),
+                        has_postback=bool(pb_payload),
+                        has_attachment=bool(attachments),
                     )
                 )
 
@@ -18620,18 +19139,18 @@ _SANDBOX_HTML: Final[str] = """<!DOCTYPE html>
     </div>
   </div>
   <div class="cmt-box" id="cmtBox">
-    <div class="cmt-ttl">📘 محاكاة تعليق منشور أو بث مباشر (مثال: شحال السعر؟ | أو: كود 1)</div>
+    <div class="cmt-ttl">📘 محاكاة تعليق منشور أو بث مباشر (مثال: كم السعر؟ أو كود 1)</div>
     <form class="cmt-form" id="cmtForm">
-      <input class="cmt-txt" id="cmtInput" type="text" placeholder="شحال السعر؟ أو كود 1 (للبث المباشر)" autocomplete="off" />
+      <input class="cmt-txt" id="cmtInput" type="text" placeholder="كم السعر؟ أو كود 1 (للبث المباشر)" autocomplete="off" />
       <input class="cmt-pid" id="cmtPostId" type="text" placeholder="Post ID (*)" value="*" autocomplete="off" />
-      <button type="submit">تعليق</button>
+      <button type="submit">إرسال التعليق</button>
     </form>
     <div class="cmt-res" id="cmtRes"></div>
   </div>
   <div class="feed" id="feed"></div>
   <div class="qrs" id="qrs"></div>
   <form class="bar" id="sendForm">
-    <input id="msgInput" type="text" placeholder="اكتب رسالتك كمشتري فيسبوك..." autocomplete="off" />
+    <input id="msgInput" type="text" placeholder="اكتبوا رسالتكم هنا..." autocomplete="off" />
     <button type="submit">إرسال</button>
   </form>
 </div>
@@ -18653,7 +19172,7 @@ const cmtRes = document.getElementById("cmtRes");
 
 function safeImgUrl(u) {
   if (typeof u !== "string") return "";
-  if (u.startsWith("/media/product/") || u.startsWith("https://")) return u;
+  if (u.startsWith("/media/product/") || u.startsWith("/media/store/") || u.startsWith("https://")) return u;
   return "";
 }
 
@@ -19000,6 +19519,7 @@ async def _start_unified_web_server(bot: Bot) -> Optional[web.AppRunner]:
     app.router.add_get("/", _web_health)
     app.router.add_get("/health", _web_health)
     app.router.add_get("/media/product/{pid}", _web_media_product)
+    app.router.add_get("/media/store/{sid}", _web_media_store)
     app.router.add_get("/webhook/messenger", _web_fb_webhook_verify)
     app.router.add_post("/webhook/messenger", _web_fb_webhook_post)
     app.router.add_get("/sandbox", _web_sandbox_page)
@@ -19329,6 +19849,8 @@ async def main() -> None:
                 await task
         with suppress(Exception):
             await bot.session.close()
+        with suppress(Exception):
+            await _close_http_session()
         if _engine is not None:
             with suppress(Exception):
                 await _engine.dispose()
