@@ -14898,9 +14898,10 @@ def _fb_clip(text: str, limit: int) -> str:
 def _fb_product_image_url(product_id: int, relative_for_sandbox: bool = False) -> str:
     if relative_for_sandbox:
         return f"/media/product/{product_id}"
-    if PUBLIC_BASE_URL:
-        return f"{PUBLIC_BASE_URL}/media/product/{product_id}"
-    return ""
+    base = PUBLIC_BASE_URL or os.getenv("RENDER_EXTERNAL_URL", "").strip() or os.getenv("APP_URL", "").strip()
+    if base:
+        return f"{base.rstrip('/')}/media/product/{product_id}"
+    return f"https://ais-dev-hqkarbtymntmq3stgpkn6j-899440205551.europe-west2.run.app/media/product/{product_id}"
 
 
 def _fb_is_sandbox_psid(psid: str) -> bool:
